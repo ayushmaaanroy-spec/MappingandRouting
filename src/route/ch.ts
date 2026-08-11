@@ -470,3 +470,201 @@ export function preprocess(sg: SearchGraph, opts: Partial<ChOptions> = {}): Cont
     stats: { vertices: n, originalEdges, shortcuts, maxDegree, seconds },
   });
 }
+
+export interface ChResult {
+  cost: number;
+  /** Indices into the contracted graph's source `SearchGraph`, in travel order. */
+  edges: number[];
+  settled: number;
+  millis: number;
+  /** Which seed the forward search actually started from (multi-source). */
+  startNode: number;
+  /** Which seed the backward search actually started from (multi-target). */
+  endNode: number;
+}
+
+/**
+ * Bidirectional search over the hierarchy.
+ *
+ * Both directions only ever follow edges that climb the ordering, so each
+ * search stays inside a small neighbourhood near the top of the hierarchy
+ * rather than fanning out across the province. They meet at some vertex, and
+ * the answer is the best sum over all vertices settled by both.
+ *
+ * State lives on the class instead of inside the function. A CH query settles a
+ * few hundred vertices out of millions, so allocating and zeroing N sized
+ * arrays every query would cost far more than the search itself. Instead each
+ * query bumps a counter, and a slot only counts as set when its stamp matches.
+ * That makes clearing free.
+ */
+export class ChQuery {
+  private ch: ContractedGraph;
+  private distF: Float64Array;
+  private distB: Float64Array;
+  private seenF: Int32Array;
+  private seenB: Int32Array;
+  private doneF: Int32Array;
+  private doneB: Int32Array;
+  private parentF: Int32Array;
+  private parentB: Int32Array;
+  private heapF = new Heap(1 << 12);
+  private heapB = new Heap(1 << 12);
+  private stamp = 0;
+
+  constructor(ch: ContractedGraph) {
+    const n = ch.vertexCount;
+    this.ch = ch;
+    this.distF = new Float64Array(n);
+    this.distB = new Float64Array(n);
+    this.seenF = new Int32Array(n).fill(-1);
+    this.seenB = new Int32Array(n).fill(-1);
+    this.doneF = new Int32Array(n).fill(-1);
+    this.doneB = new Int32Array(n).fill(-1);
+    this.parentF = new Int32Array(n);
+    this.parentB = new Int32Array(n);
+  }
+
+  run(source: number, target: number): ChResult | null {
+    if (source === target) {
+      return { cost: 0, edges: [], settled: 0, millis: 0, startNode: source, endNode: target };
+    }
+    return this.runMulti([source], [0], [target], [0]);
+  }
+
+  /**
+   * Search from any of several seeds to any of several goals.
+   *
+   * The edge-expanded graph needs this: a journey from junction `s` may leave
+   * on any of s's outgoing roads, and each of those is a separate vertex over
+   * there. Seeding them all at their entry cost lets one search consider every
+   * departure at once, rather than running a query per outgoing road.
+   */
+  runMulti(
+    sources: ArrayLike<number>, sourceCosts: ArrayLike<number>,
+    targets: ArrayLike<number>, targetCosts: ArrayLike<number>,
+  ): ChResult | null {
+    const started = performance.now();
+    const ch = this.ch;
+
+    if (sources.length === 0 || targets.length === 0) return null;
+
+    const s = ++this.stamp;
+    const { distF, distB, seenF, seenB, doneF, doneB, parentF, parentB, heapF, heapB } = this;
+
+    heapF.clear();
+    heapB.clear();
+
+    for (let i = 0; i < sources.length; i++) {
+      const v = sources[i];
+      const c = sourceCosts[i];
+      if (seenF[v] === s && distF[v] <= c) continue;
+      distF[v] = c; seenF[v] = s; parentF[v] = -1;
+      heapF.push(c, v);
+    }
+    for (let i = 0; i < targets.length; i++) {
+      const v = targets[i];
+      const c = targetCosts[i];
+      if (seenB[v] === s && distB[v] <= c) continue;
+      distB[v] = c; seenB[v] = s; parentB[v] = -1;
+      heapB.push(c, v);
+    }
+
+    let best = Infinity;
+    let meet = -1;
+    let settled = 0;
+
+    while (heapF.size > 0 || heapB.size > 0) {
+      // Once both frontiers exceed the best known total, nothing can improve it.
+      const minF = heapF.size > 0 ? heapF.peekCost() : Infinity;
+      const minB = heapB.size > 0 ? heapB.peekCost() : Infinity;
+      if (Math.min(minF, minB) > best) break;
+
+      // Advance whichever frontier is cheaper, so neither races ahead.
+      const forward = minF <= minB;
+      const heap = forward ? heapF : heapB;
+      const dist = forward ? distF : distB;
+      const seen = forward ? seenF : seenB;
+      const done = forward ? doneF : doneB;
+      const otherDist = forward ? distB : distF;
+      const otherSeen = forward ? seenB : seenF;
+      const parent = forward ? parentF : parentB;
+      const offset = forward ? ch.upOffset : ch.downOffset;
+      const list = forward ? ch.upEdge : ch.downEdge;
+
+      const u = heap.pop();
+      const d = heap.poppedCost;
+      if (done[u] === s || d > dist[u]) continue;
+      done[u] = s;
+      settled++;
+
+      // A vertex reached by both searches gives a complete path.
+      if (otherSeen[u] === s && d + otherDist[u] < best) {
+        best = d + otherDist[u];
+        meet = u;
+      }
+
+      for (let i = offset[u]; i < offset[u + 1]; i++) {
+        const e = list[i];
+        // Downward edges point *into* u, so the neighbour is the edge's source.
+        const v = forward ? ch.eTarget[e] : ch.eSource[e];
+        const nd = d + ch.eWeight[e];
+        if (seen[v] !== s || nd < dist[v]) {
+          seen[v] = s;
+          dist[v] = nd;
+          parent[v] = e;
+          heap.push(nd, v);
+        }
+      }
+    }
+
+    if (meet === -1) return null;
+
+    // Walk out to both ends. A seed is the node whose parent is -1, which is
+    // how we learn which of several seeds the best path actually used.
+    const upPath: number[] = [];
+    let startNode = meet;
+    for (let v = meet; seenF[v] === s && parentF[v] !== -1; v = ch.eSource[parentF[v]]) {
+      upPath.push(parentF[v]);
+      startNode = ch.eSource[parentF[v]];
+    }
+    upPath.reverse();
+
+    const downPath: number[] = [];
+    let endNode = meet;
+    for (let v = meet; seenB[v] === s && parentB[v] !== -1; v = ch.eTarget[parentB[v]]) {
+      downPath.push(parentB[v]);
+      endNode = ch.eTarget[parentB[v]];
+    }
+
+    const edges: number[] = [];
+    for (const e of upPath) unpack(ch, e, edges);
+    for (const e of downPath) unpack(ch, e, edges);
+
+    return { cost: best, edges, settled, millis: performance.now() - started, startNode, endNode };
+  }
+}
+
+/** Convenience wrapper; prefer reusing a `ChQuery` for repeated queries. */
+export function query(ch: ContractedGraph, source: number, target: number): ChResult | null {
+  return new ChQuery(ch).run(source, target);
+}
+
+/**
+ * Expand a shortcut back into the original road segments it stands for.
+ * Iterative rather than recursive: a shortcut near the top of a province-sized
+ * hierarchy can nest thousands deep and blow a recursive stack.
+ */
+function unpack(ch: ContractedGraph, edge: number, out: number[]): void {
+  const stack = [edge];
+  while (stack.length > 0) {
+    const e = stack.pop()!;
+    const a = ch.eChildA[e];
+    if (a === -1) {
+      out.push(ch.eOrig[e]);
+    } else {
+      // Push in reverse so childA is processed first.
+      stack.push(ch.eChildB[e]);
+      stack.push(a);
+    }
+  }
+}
