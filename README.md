@@ -1,5 +1,7 @@
 # Mapping and Routing
 
+[![tests](https://github.com/ayushmaaanroy-spec/MappingandRouting/actions/workflows/tests.yml/badge.svg)](https://github.com/ayushmaaanroy-spec/MappingandRouting/actions/workflows/tests.yml)
+
 A routing engine built from scratch on raw OpenStreetMap data.
 
 No map libraries. No tile providers. No existing routing engine. No npm
