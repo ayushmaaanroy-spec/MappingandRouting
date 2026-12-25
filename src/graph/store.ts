@@ -2,7 +2,7 @@ import { stat } from 'node:fs/promises';
 import type { RoadGraph, RawRestriction, ExtractStats } from './extract.ts';
 import { readCache, trySave, writeCache } from '../util/cache.ts';
 
-const MAGIC = 'ATLASG07';
+const MAGIC = 'ATLASG08';
 
 export interface Source { size: number; mtimeMs: number }
 

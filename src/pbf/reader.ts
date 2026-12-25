@@ -62,8 +62,14 @@ export class Reader {
     return n % 2 === 0 ? n / 2 : -(n + 1) / 2;
   }
 
-  bytes(): Uint8Array {
+  private length(): number {
     const len = this.varint();
+    if (len < 0 || len > this.end - this.pos) throw new Error(`bad field length ${len}`);
+    return len;
+  }
+
+  bytes(): Uint8Array {
+    const len = this.length();
     const start = this.pos;
     this.pos = start + len;
     return this.buf.subarray(start, this.pos);
@@ -74,22 +80,22 @@ export class Reader {
   }
 
   sub(): Reader {
-    const len = this.varint();
+    const len = this.length();
     const start = this.pos;
     this.pos = start + len;
     return new Reader(this.buf, start, this.pos);
   }
 
   packedVarint(out: number[]): number[] {
-    // Read the length first because varint() moves the cursor.
-    const len = this.varint();
+    // Read the length first because it moves the cursor.
+    const len = this.length();
     const end = this.pos + len;
     while (this.pos < end) out.push(this.varint());
     return out;
   }
 
   packedSvarint(out: number[]): number[] {
-    const len = this.varint();
+    const len = this.length();
     const end = this.pos + len;
     while (this.pos < end) out.push(this.svarint());
     return out;
@@ -98,7 +104,7 @@ export class Reader {
   skip(): void {
     switch (this.wireType) {
       case WIRE_VARINT: this.varint(); break;
-      case WIRE_BYTES: { const len = this.varint(); this.pos += len; break; }
+      case WIRE_BYTES: { const len = this.length(); this.pos += len; break; }
       case WIRE_FIXED64: this.pos += 8; break;
       case WIRE_FIXED32: this.pos += 4; break;
       default: throw new Error(`unknown wire type ${this.wireType}`);
@@ -106,8 +112,9 @@ export class Reader {
   }
 }
 
+// The high half keeps its sign, because new objects in OSM have negative IDs.
 function join(low: number, hi: number): number {
-  return (hi >>> 0) * POW32 + (low >>> 0);
+  return hi * POW32 + (low >>> 0);
 }
 
 const decoder = new TextDecoder('utf-8');

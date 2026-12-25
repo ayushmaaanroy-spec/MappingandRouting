@@ -60,8 +60,8 @@ export function parsePrimitiveBlock(data: Uint8Array, handler: OsmHandler): void
       case 1: readStringTable(r.sub(), strings); break;
       case 2: groups.push(r.sub()); break;
       case 17: granularity = r.varint(); break;
-      case 19: latOffset = r.svarint(); break;
-      case 20: lonOffset = r.svarint(); break;
+      case 19: latOffset = r.varint(); break;
+      case 20: lonOffset = r.varint(); break;
       default: r.skip();
     }
   }

@@ -1,4 +1,4 @@
-import { writeFile, rm } from 'node:fs/promises';
+import { rm, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readBlobs } from '../src/pbf/blob.ts';
@@ -19,6 +19,7 @@ const NODES: OsmNode[] = [
 // Backward jumps test negative deltas.
 const WAY_REFS = [12_345_678_901, 2, 900, 1];
 const WAY_ID = 555_000_111;
+const NEW_ID = -103; // JOSM gives new objects negative IDs.
 const WAY_TAGS: Record<string, string> = { highway: 'residential', name: 'Ouellette Ave', oneway: 'yes' };
 
 const REL_ID = 77_777;
@@ -35,20 +36,24 @@ function near(a: number, b: number): boolean {
 
 async function main(): Promise<void> {
   const path = join(tmpdir(), `selftest-${process.pid}.osm.pbf`);
-  await writeFile(path, encodeOsm({
+  const file = encodeOsm({
     nodes: NODES,
-    ways: [{ id: WAY_ID, refs: WAY_REFS, tags: WAY_TAGS }],
+    ways: [{ id: WAY_ID, refs: WAY_REFS, tags: WAY_TAGS }, { id: NEW_ID, refs: [1, 2], tags: {} }],
     relations: [{ id: REL_ID, members: REL_MEMBERS, tags: REL_TAGS }],
-  }));
+  }, -90);
+  await writeFile(path, file);
 
   const gotNodes: OsmNode[] = [];
   const gotWays: { id: number; refs: number[]; tags: Record<string, string> }[] = [];
   const gotRels: { id: number; members: Member[]; tags: Record<string, string> }[] = [];
   const blobTypes: string[] = [];
+  const accepted: number[] = [];
+  let firstBlob = 0;
 
   try {
     for await (const blob of readBlobs(path)) {
       blobTypes.push(blob.type);
+      firstBlob = blob.offset;
       if (blob.type !== 'OSMData') continue;
       parsePrimitiveBlock(blob.data, {
         node(id, lat, lon, tags) {
@@ -61,6 +66,17 @@ async function main(): Promise<void> {
           gotRels.push({ id, members, tags: tags.toObject() });
         },
       });
+    }
+
+    // Cut the file short, one byte at a time.
+    for (let size = file.length - 1; size >= 0; size--) {
+      await truncate(path, size);
+      try {
+        for await (const _ of readBlobs(path)) { /* only the framing */ }
+        accepted.push(size);
+      } catch {
+        // This is what should happen.
+      }
     }
   } finally {
     await rm(path, { force: true });
@@ -78,13 +94,16 @@ async function main(): Promise<void> {
     true,
   );
 
-  check('way id', gotWays.map(w => w.id), [WAY_ID]);
+  check('way id', gotWays.map(w => w.id), [WAY_ID, NEW_ID]);
   check('way refs (negative deltas)', gotWays[0]?.refs, WAY_REFS);
   check('way tags', gotWays[0]?.tags, WAY_TAGS);
 
   check('relation id', gotRels.map(r => r.id), [REL_ID]);
   check('relation members', gotRels[0]?.members, REL_MEMBERS);
   check('relation tags', gotRels[0]?.tags, REL_TAGS);
+
+  // A file that ends between two blobs looks complete.
+  check('a cut file is an error', accepted, [firstBlob]);
 
   finish();
 }

@@ -154,7 +154,7 @@ async function route(path: string, fromArg: string, toArg: string, metric: 'time
               `${fmt(ts.uTurnsBanned)} u-turns banned, ${fmt(ts.bannedPairs)} banned pairs ` +
               `(${(performance.now() - t1).toFixed(0)}ms)`);
   if (ts.unresolved) {
-    console.log(`                   ${fmt(ts.unresolved)} unresolved (way not drivable or junction not a vertex)`);
+    console.log(`                   ${fmt(ts.unresolved)} unresolved (road not in the graph, or the rule is unclear)`);
   }
   if (g.stats.viaWayRestrictions) {
     console.log(`                   ${fmt(g.stats.viaWayRestrictions)} via-way restrictions unsupported, not enforced`);

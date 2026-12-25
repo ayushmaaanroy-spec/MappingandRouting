@@ -103,35 +103,31 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
         const type = tags.get('type');
         if (!type || !CAR_RESTRICTION_TYPES.includes(type)) return;
 
-        const kind = tags.get(type) ?? tags.get('restriction');
-        if (!kind) return;
+        const kind = tags.get('restriction:motorcar') ?? tags.get('restriction:motor_vehicle') ??
+                     tags.get('restriction');
+        if (!kind || !/^(no|only)_/.test(kind)) return;
+        if (kind.endsWith('_on_red')) return; // The turn is fine once the light is green.
 
         const except = tags.get('except');
         if (except && (except.includes('motorcar') || except.includes('motor_vehicle'))) return;
 
-        let fromWay = -1;
-        let toWay = -1;
-        let viaNode = -1;
-        let viaIsWay = false;
-
-        for (const m of members) {
-          if (m.role === 'from' && m.type === 'way') fromWay = m.ref;
-          else if (m.role === 'to' && m.type === 'way') toWay = m.ref;
-          else if (m.role === 'via') {
-            if (m.type === 'node') viaNode = m.ref;
-            else if (m.type === 'way') viaIsWay = true;
-          }
-        }
-
-        if (fromWay === -1 || toWay === -1) return;
+        const refsOf = (role: string, type: string) =>
+          members.filter(m => m.role === role && m.type === type).map(m => m.ref);
+        const from = refsOf('from', 'way');
+        const to = refsOf('to', 'way');
+        const [viaNode] = refsOf('via', 'node');
+        if (from.length === 0 || to.length === 0) return;
 
         // Count via-way restrictions and skip them.
-        if (viaNode === -1) {
-          if (viaIsWay) viaWayRestrictions++;
+        if (viaNode === undefined) {
+          if (refsOf('via', 'way').length > 0) viaWayRestrictions++;
           return;
         }
 
-        restrictions.push({ fromWay, viaNode, toWay, kind });
+        // Rules like no_entry and no_exit can list several roads.
+        for (const fromWay of from) {
+          for (const toWay of to) restrictions.push({ fromWay, viaNode, toWay, kind });
+        }
       },
       way(id, refs, tags) {
         const info = evaluateWay(tags);
@@ -160,6 +156,8 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
   say(`\r  pass 1/3  ${routableWays.toLocaleString()} routable ways, ` +
       `${refCount.size.toLocaleString()} nodes referenced, ` +
       `${restrictions.length.toLocaleString()} turn restrictions\n`);
+
+  if (routableWays === 0) throw new Error(`${path} has no roads for cars`);
 
   const slotOf = new IdMap(refCount.capacity);
   const isJunction = new Vec(Uint8Array, refCount.size + 1);

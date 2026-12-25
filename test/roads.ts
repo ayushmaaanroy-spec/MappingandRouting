@@ -120,4 +120,61 @@ check('one way, but not for cars', await pick({ oneway: 'yes', 'oneway:motor_veh
   check('a speed limit for each direction', [kph(11), kph(12)], [60, 90]);
 }
 
+console.log('\nTurn rules\n');
+
+// Four roads meet at 12: 1 from the west, 2 from the south, 3 to the east, 4 to the north.
+const CROSS: Road[] = [[1, [11, 12]], [2, [22, 12]], [3, [12, 13]], [4, [12, 2]]];
+
+function rule(tags: Tags, from: number[], to: number[]): OsmRelation {
+  const way = (role: string) => (ref: number) => ({ type: 'way' as const, ref, role });
+  return {
+    id: 1, tags: { type: 'restriction', ...tags },
+    members: [...from.map(way('from')), { type: 'node', ref: 12, role: 'via' }, ...to.map(way('to'))],
+  };
+}
+
+async function banned(roads: Road[], ...relations: OsmRelation[]): Promise<string[]> {
+  const { csr, turns } = await load(map(roads, relations));
+  const via = csr.osmId.indexOf(12);
+  const out: string[] = [];
+  for (let e = 0; e < csr.edgeCount; e++) {
+    if (csr.target[e] !== via) continue;
+    for (let f = csr.offset[via]; f < csr.offset[via + 1]; f++) {
+      const [a, b] = [csr.osmId[csr.source[e]], csr.osmId[csr.target[f]]];
+      if (a !== b && turns.isBanned(e, f)) out.push(`${a}>${b}`);
+    }
+  }
+  return out.sort();
+}
+
+check('no entry from two roads', await banned(CROSS, rule({ restriction: 'no_entry' }, [1, 2], [3])), ['11>13', '22>13']);
+check('no exit to two roads', await banned(CROSS, rule({ restriction: 'no_exit' }, [1], [3, 4])), ['11>13', '11>2']);
+check('an only rule', await banned(CROSS, rule({ restriction: 'only_straight_on' }, [1], [3])), ['11>2', '11>22']);
+check('two only rules allow both roads', await banned(CROSS,
+  rule({ restriction: 'only_straight_on' }, [1], [3]), rule({ restriction: 'only_right_turn' }, [1], [2])), ['11>2']);
+check('no turn on red is not a ban', await banned(CROSS, rule({ restriction: 'no_right_turn_on_red' }, [1], [2])), []);
+check('a rule just for cars',
+  await banned(CROSS, rule({ 'restriction:motorcar': 'no_left_turn' }, [1], [4])), ['11>2']);
+check('a rule that is not a turn rule', await banned(CROSS, rule({ restriction: 'yes' }, [1], [4])), []);
+
+// Way 1 runs through the junction here instead of stopping at it.
+const THROUGH: Road[] = [[1, [11, 12, 13]], [2, [22, 12]]];
+check('no U-turn still allows straight on',
+  await banned(THROUGH, rule({ restriction: 'no_u_turn' }, [1], [1])), []);
+check('an unclear rule is skipped', await banned(THROUGH, rule({ restriction: 'no_left_turn' }, [2], [1])), []);
+check('an unclear only rule is skipped',
+  await banned(THROUGH, rule({ restriction: 'only_straight_on' }, [1], [1])), []);
+
+check('a clear only rule next to an unclear one', await banned([[1, [22, 12]], [2, [12, 2]], [3, [11, 12, 13]]],
+  rule({ restriction: 'only_straight_on' }, [1], [2]), rule({ restriction: 'only_right_turn' }, [1], [3])), []);
+
+{
+  // Nobody can turn from way 1 into way 2, or go straight on at 12.
+  const roads: Road[] = [[1, [1, 11], { oneway: 'yes' }], [2, [11, 21], { oneway: 'yes' }], [3, [11, 12]], [4, [12, 13]]];
+  const r = await load(map(roads, [restriction(1, 'no_right_turn', 1, 11, 2), restriction(2, 'no_straight_on', 3, 12, 4)]));
+  check('turn around when every other way is banned', trip(r, 1, 21), [1, 11, 12, 11, 21]);
+}
+
+check('no roads is an error', await load(map([[1, [11, 12], { highway: 'footway' }]])).catch(() => 'error'), 'error');
+
 finish();

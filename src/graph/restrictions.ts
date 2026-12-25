@@ -57,6 +57,11 @@ export class TurnTable {
       banned.set(inE * EDGE_LIMIT + outE + 1, 1);
     };
 
+    // A road can have several only_ rules, like straight on or right. Collect them
+    // first, or they would ban each other.
+    const allowed = new Map<number, number[]>();
+    const unsure = new Set<number>();
+
     for (const r of raw) {
       const via = vertexOf.get(r.viaNode);
       if (via === -1) { unresolved++; continue; }
@@ -67,28 +72,42 @@ export class TurnTable {
         if (csr.way[edge] === r.fromWay) ins.push(edge);
       }
 
-      const outsAll: number[] = [];
       const outsTo: number[] = [];
       for (let i = csr.offset[via]; i < csr.offset[via + 1]; i++) {
-        outsAll.push(i);
         if (csr.way[i] === r.toWay) outsTo.push(i);
       }
 
       if (ins.length === 0 || outsTo.length === 0) { unresolved++; continue; }
 
+      // Both roads should end at the junction. If one runs through it, there is no
+      // way to tell which side the rule is about, unless it bans a U-turn.
       const isOnly = r.kind.startsWith('only_');
+      const sameRoad = r.fromWay === r.toWay;
+      const unclear = ins.length > 1 || outsTo.length > 1;
+      if (unclear && (isOnly || !sameRoad)) {
+        if (isOnly) ins.forEach(inE => unsure.add(inE));
+        unresolved++;
+        continue;
+      }
 
       for (const inE of ins) {
         if (isOnly) {
-          for (const outE of outsAll) {
-            if (outsTo.includes(outE)) continue;
-            ban(inE, outE);
-          }
+          allowed.set(inE, [...(allowed.get(inE) ?? []), ...outsTo]);
         } else {
-          for (const outE of outsTo) ban(inE, outE);
+          for (const outE of outsTo) {
+            if (!sameRoad || isUTurn(csr, inE, outE)) ban(inE, outE);
+          }
         }
       }
       applied++;
+    }
+
+    for (const [inE, outs] of allowed) {
+      if (unsure.has(inE)) continue; // A skipped rule may allow more roads than these.
+      const at = csr.target[inE];
+      for (let outE = csr.offset[at]; outE < csr.offset[at + 1]; outE++) {
+        if (!outs.includes(outE)) ban(inE, outE);
+      }
     }
 
     // Cars can drive up to a barrier from either side, but only turn back there.
@@ -107,10 +126,12 @@ export class TurnTable {
         if (blocked.has(head)) continue;
 
         const back: number[] = [];
+        let waysOn = 0;
         for (let outE = csr.offset[head]; outE < csr.offset[head + 1]; outE++) {
           if (isUTurn(csr, inE, outE)) back.push(outE);
+          else if (banned.get(inE * EDGE_LIMIT + outE + 1) === -1) waysOn++;
         }
-        if (back.length === csr.offset[head + 1] - csr.offset[head]) continue; // Allow U-turns at dead ends.
+        if (waysOn === 0) continue; // Allow U-turns at dead ends.
 
         for (const outE of back) ban(inE, outE);
         uTurnsBanned += back.length;

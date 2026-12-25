@@ -81,7 +81,7 @@ function fixed(deg: number): number {
   return Math.round(deg * 1e9 / 100);
 }
 
-function primitiveBlock(data: OsmData): Uint8Array {
+function primitiveBlock(data: OsmData, origin: number): Uint8Array {
   // 0 marks the end of a node's tags, so no real string can use it.
   const strings = [''];
   const index = new Map<string, number>([['', 0]]);
@@ -101,8 +101,8 @@ function primitiveBlock(data: OsmData): Uint8Array {
 
   const dense = new Writer();
   dense.packedSvarint(1, deltas(data.nodes.map(n => n.id)));
-  dense.packedSvarint(8, deltas(data.nodes.map(n => fixed(n.lat))));
-  dense.packedSvarint(9, deltas(data.nodes.map(n => fixed(n.lon))));
+  dense.packedSvarint(8, deltas(data.nodes.map(n => fixed(n.lat - origin))));
+  dense.packedSvarint(9, deltas(data.nodes.map(n => fixed(n.lon - origin))));
   const kv: number[] = [];
   for (const n of data.nodes) {
     for (const [k, v] of Object.entries(n.tags)) kv.push(str(k), str(v));
@@ -138,6 +138,8 @@ function primitiveBlock(data: OsmData): Uint8Array {
   block.message(1, table);
   block.message(2, group);
   block.varintField(17, 100); // granularity
+  block.varintField(19, origin * 1e9); // lat_offset
+  block.varintField(20, origin * 1e9); // lon_offset
   return block.toUint8();
 }
 
@@ -161,11 +163,12 @@ function frame(type: string, payload: Uint8Array): Uint8Array {
   return out;
 }
 
-export function encodeOsm(data: OsmData): Uint8Array {
+// Coordinates are stored relative to the origin, which is in whole degrees.
+export function encodeOsm(data: OsmData, origin = 0): Uint8Array {
   const headerBlock = new Writer();
   headerBlock.stringField(4, 'OsmSchema-V0.6'); // required_features
   const a = frame('OSMHeader', headerBlock.toUint8());
-  const b = frame('OSMData', primitiveBlock(data));
+  const b = frame('OSMData', primitiveBlock(data, origin));
   const out = new Uint8Array(a.length + b.length);
   out.set(a, 0);
   out.set(b, a.length);

@@ -4,7 +4,7 @@
 
 A routing engine for OpenStreetMap data. It reads a raw `.osm.pbf` file, builds
 a road graph and gives turn by turn directions. The biggest map it has been run
-on is Ontario, where a query takes about a millisecond.
+on is Ontario, where a query takes one to two milliseconds on average.
 
 It's written in TypeScript with no npm packages. Node 24 runs the files directly,
 so there is no build step.
@@ -78,32 +78,34 @@ The extract was 969 MB.
 
 | | |
 |---|---|
-| routable ways | 1,014,010 |
-| junctions | 1,336,413 |
-| directed edges | 3,186,066 |
-| road length | 315,385 km |
-| graph memory | 98 MB |
-| build time | 91 s |
+| routable ways | 1,012,868 |
+| junctions | 1,348,256 |
+| directed edges | 3,233,579 |
+| road length | 316,623 km |
+| graph memory | 99 MB |
+| build time | 95 s |
 
 Averages over random trips:
 
 | | Dijkstra | contraction hierarchy |
 |---|---|---|
-| junction graph, vertices visited | 638,259 | 633 |
-| junction graph, time | 327.8 ms | 1.00 ms |
-| turn graph, vertices visited | 193,205 | 707 |
-| turn graph, time | 121.4 ms | 1.20 ms |
+| junction graph, vertices visited | 617,197 | 614 |
+| junction graph, time | 300.4 ms | 1.03 ms |
+| turn graph, vertices visited | 196,168 | 707 |
+| turn graph, time | 137.1 ms | 1.52 ms |
 
 The two graphs were tested on different trips (20 to 600 km for junctions, 2 to
-30 km for turns), so their times can't be compared with each other. Preprocessing takes 61 s for the junction
-graph and 513 s for the turn graph. Both are cached in `data/`.
+30 km for turns), so their times can't be compared with each other. Preprocessing
+takes 60 s for the junction graph and 544 s for the turn graph. Both are cached
+in `data/`.
 
 Windsor City Hall to Toronto City Hall is 369.0 km and 3h 43m. Google gives
 roughly 370 km and 3h 40m.
 
-Of the 13,293 usable turn restrictions in the file, 12,706 match roads in the
-graph. On 300 random trips of 1 to 6 km they changed 15.6% of the routes. The
-changed routes were 1.42% slower on average and 11.8% at worst.
+Of the 13,242 usable turn restrictions in the file, 12,650 could be applied. The
+rest are about roads that aren't in the graph, or it isn't clear which turn they
+mean. On 300 random trips of 1 to 6 km they changed 16.1% of the routes. The
+changed routes were 1.12% slower on average and 10.4% at worst.
 
 ## Tests
 
@@ -115,7 +117,7 @@ compares both hierarchies with Dijkstra on randomly generated towns.
 was cut short.
 
 The `ch` and `chturn` commands do the same comparison on a real map. On Ontario
-the costs were identical for all 287 junction trips and all 292 turn trips that
+the costs were identical for all 292 junction trips and all 296 turn trips that
 had a route.
 
 ## Known gaps

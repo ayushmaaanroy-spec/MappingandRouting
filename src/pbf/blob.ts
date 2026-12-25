@@ -57,6 +57,7 @@ export async function* readBlobs(path: string): AsyncGenerator<Blob> {
   try {
     const stat = await fh.stat();
     const size = stat.size;
+    if (!stat.isFile() || size === 0) throw new Error(`${path} is empty or not a file`);
     const lenBuf = new Uint8Array(4);
     let offset = 0;
 
@@ -74,11 +75,15 @@ export async function* readBlobs(path: string): AsyncGenerator<Blob> {
         throw new Error(`implausible BlobHeader length ${headerLen} at ${offset - 4}`);
       }
 
+      if (offset + headerLen > size) throw new Error(`${path} is cut off at ${size} bytes`);
+
       const headerBuf = new Uint8Array(headerLen);
       await fh.read(headerBuf, 0, headerLen, offset);
       offset += headerLen;
 
       const { type, datasize } = parseBlobHeader(headerBuf);
+
+      if (offset + datasize > size) throw new Error(`${path} is cut off at ${size} bytes`);
 
       const blobBuf = new Uint8Array(datasize);
       await fh.read(blobBuf, 0, datasize, offset);
