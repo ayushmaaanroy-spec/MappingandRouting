@@ -113,10 +113,7 @@
 <script>
 'use strict';
 
-// ---------------------------------------------------------------- projection
-// Web Mercator, written out by hand. Longitude is linear. Latitude gets
-// stretched so that angles stay correct locally, which is why distances look
-// exaggerated near the poles but street corners still meet at right angles.
+// Web Mercator projection
 const D2R = Math.PI / 180;
 function projX(lon) { return (lon + 180) / 360; }
 function projY(lat) {
@@ -128,32 +125,28 @@ function unprojLat(y) {
   return (2 * Math.atan(Math.exp((0.5 - y) * 2 * Math.PI)) - Math.PI / 2) / D2R;
 }
 
-// -------------------------------------------------------------------- state
 const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d', { alpha: false });
 const statusEl = document.getElementById('status');
 
-// The view is a window onto unit Mercator space. scale is pixels per unit and
-// (cx, cy) is the centre.
 const view = { cx: 0.5, cy: 0.5, scale: 1000 };
 let W = 0, H = 0, dpr = 1;
 
-let roads = null;          // { count, coords: Float32Array, classes: Uint8Array }
-let route = null;          // { coords: number[] }
-let markers = [];          // [{lat, lon}]
+let roads = null;
+let route = null;
+let markers = [];
 let loadingRoads = false;
 let pendingRoads = false;
 
 const CLASS_STYLE = [
-  { color: '#e8a33d', w: 2.6 },  // motorway
-  { color: '#cf8b3f', w: 2.2 },  // trunk
-  { color: '#a7b0be', w: 1.7 },  // primary
-  { color: '#7e8798', w: 1.4 },  // secondary
-  { color: '#525a69', w: 1.1 },  // residential
-  { color: '#3c424e', w: 0.9 },  // service
+  { color: '#e8a33d', w: 2.6 },
+  { color: '#cf8b3f', w: 2.2 },
+  { color: '#a7b0be', w: 1.7 },
+  { color: '#7e8798', w: 1.4 },
+  { color: '#525a69', w: 1.1 },
+  { color: '#3c424e', w: 0.9 },
 ];
 
-// ------------------------------------------------------------------ helpers
 function toScreen(lat, lon) {
   return [
     (projX(lon) - view.cx) * view.scale + W / 2,
@@ -179,7 +172,6 @@ function fmtDist(m) {
   return m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m / 10) * 10} m`;
 }
 
-// ------------------------------------------------------------------ drawing
 let meta = null;
 let fitted = false;
 
@@ -195,15 +187,12 @@ function resize() {
   dpr = window.devicePixelRatio || 1;
   const r = canvas.getBoundingClientRect();
   W = r.width; H = r.height;
-  if (W === 0 || H === 0) return;   // laid out but not yet displayed
+  if (W === 0 || H === 0) return;
 
   canvas.width = Math.round(W * dpr);
   canvas.height = Math.round(H * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-  // The first time we get real dimensions, frame the data and fetch roads.
-  // This can happen well after load. The panel may start hidden, in which case
-  // every rect is zero and any view fitted then would be degenerate.
   if (!fitted && meta) {
     fitView();
     fitted = true;
@@ -220,8 +209,6 @@ function draw() {
 
   if (roads) {
     const { count, coords, classes } = roads;
-    // One path per class: switching strokeStyle per segment would cost more
-    // than the drawing itself at these counts.
     for (let cls = CLASS_STYLE.length - 1; cls >= 0; cls--) {
       const st = CLASS_STYLE[cls];
       ctx.beginPath();
@@ -231,7 +218,6 @@ function draw() {
         const o = i * 4;
         const [x1, y1] = toScreen(coords[o], coords[o + 1]);
         const [x2, y2] = toScreen(coords[o + 2], coords[o + 3]);
-        // Cheap reject: skip anything wholly outside the canvas.
         if ((x1 < 0 && x2 < 0) || (x1 > W && x2 > W)) continue;
         if ((y1 < 0 && y2 < 0) || (y1 > H && y2 > H)) continue;
         ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
@@ -248,7 +234,6 @@ function draw() {
     const c = route.coords;
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
-    // Halo underneath keeps the line legible over dense road fill.
     for (const [color, width] of [['rgba(0,0,0,.65)', 8], ['#4ade80', 4]]) {
       ctx.beginPath();
       let [x, y] = toScreen(c[0], c[1]);
@@ -275,7 +260,6 @@ function draw() {
   });
 }
 
-// ------------------------------------------------------------------ loading
 async function loadRoads() {
   if (loadingRoads) { pendingRoads = true; return; }
   loadingRoads = true;
@@ -312,7 +296,6 @@ function scheduleRoads() {
   roadTimer = setTimeout(loadRoads, 140);
 }
 
-// ------------------------------------------------------------------- routing
 async function requestRoute() {
   if (markers.length < 2) return;
   const [a, b] = markers;
@@ -349,9 +332,6 @@ async function requestRoute() {
     return `<div class="step"><div class="ic">${ic}</div><div class="tx">${text}${d}</div></div>`;
   }).join('');
 
-  // A typed coordinate can land in a lake or outside the extract entirely. The
-  // router silently snaps to the nearest junction, so say when that snap was
-  // large rather than presenting a route from somewhere the user never asked for.
   const worstSnap = Math.max(r.snapFrom || 0, r.snapTo || 0);
   if (worstSnap > 2000) {
     setError(`Nearest road is ${(worstSnap / 1000).toFixed(1)} km from a point you ` +
@@ -364,19 +344,10 @@ async function requestRoute() {
   draw();
 }
 
-// ------------------------------------------------------------ coord entry --
 const fromEl = document.getElementById('from');
 const toEl = document.getElementById('to');
 const errEl = document.getElementById('inerr');
 
-/**
- * Parse a "lat, lon" string.
- *
- * Accepts commas or whitespace as the separator, an optional degree sign, and
- * hemisphere letters ("43.65 N, 79.38 W") because that is how coordinates get
- * copied out of most places. Returns null when the text is not a coordinate at
- * all, so the caller can say so rather than silently routing from the equator.
- */
 function parseLatLon(text) {
   if (!text) return null;
   const s = text.trim().replace(/[°]/g, '');
@@ -397,7 +368,6 @@ function fmtLatLon(m) {
   return `${m.lat.toFixed(5)}, ${m.lon.toFixed(5)}`;
 }
 
-/** Push the current markers back into the text fields. */
 function syncFields() {
   fromEl.value = markers[0] ? fmtLatLon(markers[0]) : '';
   toEl.value = markers[1] ? fmtLatLon(markers[1]) : '';
@@ -407,7 +377,6 @@ function setError(msg) {
   errEl.textContent = msg || '';
 }
 
-/** Frame both endpoints with padding, so a typed route is actually visible. */
 function frameMarkers() {
   if (markers.length < 2) return;
   const xs = markers.map(m => projX(m.lon));
@@ -432,9 +401,6 @@ async function routeFromFields() {
   if (!a) return setError('Start is not a valid "lat, lon" coordinate.');
   if (!b) return setError('Destination is not a valid "lat, lon" coordinate.');
 
-  // Outside the loaded extract the nearest junction can be hundreds of km away,
-  // which produces a technically valid but nonsensical route. Warn rather than
-  // refuse: the server reports how far each end had to snap.
   setError('');
   markers = [a, b];
   syncFields();
@@ -459,7 +425,6 @@ document.getElementById('swap').addEventListener('click', () => {
   if (markers.length === 2) routeFromFields();
 });
 
-// -------------------------------------------------------------- interaction
 let drag = null;
 canvas.addEventListener('mousedown', (e) => {
   drag = { x: e.clientX, y: e.clientY, cx: view.cx, cy: view.cy, moved: false };
@@ -483,7 +448,7 @@ window.addEventListener('mouseup', (e) => {
   if (markers.length >= 2) { markers = []; route = null; document.getElementById('steps').innerHTML = ''; }
   markers.push({ lat, lon });
   setError('');
-  syncFields();   // clicking fills the boxes, so the two inputs stay in step
+  syncFields();
   document.getElementById('hint').textContent = markers.length === 1
     ? 'Now click a destination.'
     : 'Click again to start a new route.';
@@ -495,7 +460,7 @@ canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
   const r = canvas.getBoundingClientRect();
   const px = e.clientX - r.left, py = e.clientY - r.top;
-  // Zoom about the cursor: keep the geographic point under it fixed.
+  // Keep the point under the cursor fixed.
   const [lat, lon] = toLatLon(px, py);
   const factor = Math.exp(-e.deltaY * 0.0016);
   view.scale = Math.max(200, Math.min(view.scale * factor, 40_000_000));
@@ -515,12 +480,9 @@ document.getElementById('clear').addEventListener('click', () => {
   draw();
 });
 
-// Observe the container rather than the window: the map can be resized by a
-// panel opening or the pane becoming visible, neither of which fires `resize`.
 new ResizeObserver(resize).observe(document.getElementById('map'));
 window.addEventListener('resize', resize);
 
-// ---------------------------------------------------------------- bootstrap
 (async () => {
   meta = await (await fetch('/api/meta')).json();
   resize();
