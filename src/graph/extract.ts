@@ -1,30 +1,3 @@
-/**
- * Build the routing graph from an OSM extract.
- *
- * The key thing to understand is that OSM ways are not graph edges. A way is
- * however much road a mapper felt like drawing in one go. Highway 401 might be
- * a single way covering 40 km and 300 intersections, or fifty ways covering the
- * same stretch. Neither shape is a graph.
- *
- * A vertex is a node shared by two or more ways, because that is the only place
- * you can actually change which road you are on. So: count how many routable
- * ways reference each node, promote the shared ones to vertices, then cut every
- * way at those points. The stretch between two vertices becomes one edge, and
- * the nodes in between are kept only as shape.
- *
- * That is also why a bridge is not a junction. An overpass and the road under it
- * cross on screen but share no node, so neither gets promoted and no edge joins
- * them. You get that for free by working from raw data instead of rendered
- * tiles.
- *
- * Three passes, because a .osm.pbf puts all the nodes before all the ways and
- * there is no way to hold a province of coordinates in memory on spec:
- *
- *   1. ways  -> which nodes matter, and how often each is referenced
- *   2. nodes -> coordinates, but only for the nodes pass 1 asked for
- *   3. ways  -> cut into edges, measuring length along the real shape
- */
-
 import { readBlobs } from '../pbf/blob.ts';
 import { parsePrimitiveBlock } from '../pbf/primitive.ts';
 import type { TagView } from '../pbf/primitive.ts';
@@ -46,99 +19,63 @@ export interface ExtractStats {
   seconds: number;
 }
 
-/**
- * A turn restriction the way OSM states it, before it gets mapped onto edges.
- *
- * OSM writes "no left turn from King onto Main" as a relation with three
- * members: a from way, a via node (the junction), and a to way. None of that is
- * in the geometry. The relation is the only record that the turn is illegal,
- * which is exactly why a router built on rendered tiles can never get it right.
- */
 export interface RawRestriction {
   fromWay: number;
-  /** OSM node id of the junction, or -1 when `via` is a way (unsupported). */
   viaNode: number;
   toWay: number;
-  /** e.g. 'no_left_turn', 'only_straight_on'. */
   kind: string;
 }
 
 export interface RoadGraph {
-  /** Fixed-point coordinates, indexed by vertex id. */
   vertexLat: Int32Array;
   vertexLon: Int32Array;
 
-  /** Parallel edge arrays. */
   edgeFrom: Uint32Array;
   edgeTo: Uint32Array;
-  edgeLength: Float32Array;   // metres
-  edgeTime: Float32Array;     // seconds
-  edgeWay: Float64Array;      // originating OSM way id, for turn restrictions
-  edgeName: Uint32Array;      // index into `names`
-  edgeFlags: Uint8Array;      // bit 0: roundabout, bit 1: geometry reversed
+  edgeLength: Float32Array; // metres
+  edgeTime: Float32Array; // seconds
+  edgeWay: Float64Array;
+  edgeName: Uint32Array;
+  edgeFlags: Uint8Array; // Bit 0 for roundabouts, bit 1 for reversed shapes.
 
-  /**
-   * Interior shape points, excluding both endpoints (those are the edge's
-   * vertices). A bidirectional road stores its shape once; the reverse edge
-   * points at the same range with the reversed flag set.
-   */
+  // Both directions share the same shape points.
   geomLat: Int32Array;
   geomLon: Int32Array;
   edgeGeomStart: Uint32Array;
   edgeGeomCount: Uint32Array;
 
-  /** Interned road names; index 0 is the empty string (unnamed road). */
   names: string[];
 
-  /** Original OSM node id for each vertex, needed to resolve turn restrictions. */
   vertexOsmId: Float64Array;
 
-  /** Turn restrictions in OSM terms; resolve against the CSR to use them. */
   restrictions: RawRestriction[];
 
   stats: ExtractStats;
 }
 
-/**
- * Restriction relation types that apply to cars. `restriction` is the general
- * form; the suffixed variants target a single vehicle class, and we honour the
- * motorcar and motor_vehicle ones while ignoring bus/hgv/bicycle rules.
- */
 const CAR_RESTRICTION_TYPES = ['restriction', 'restriction:motorcar', 'restriction:motor_vehicle'];
 
-/** edgeFlags bit 1: this edge walks its shared geometry backwards. */
 export const GEOM_REVERSED = 2;
 
 export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
   const started = performance.now();
   const say = (msg: string) => { if (log) process.stderr.write(msg); };
 
-  // ---------------------------------------------------------------- pass 1 --
-  // Count references per node across routable ways only. Nodes touched by a
-  // single way are interior geometry; nodes touched by two or more are
-  // junctions. We seed endpoints at 2 so a way's ends always become vertices,
-  // which keeps disconnected stubs addressable and makes way-joining trivial.
-
   const refCount = new IdMap(1 << 20);
 
-  // Way records, stored flat so we never allocate per-way objects.
   const wayId = f64(1 << 16);
   const waySpeed = f32(1 << 16);
   const wayDir = new Vec(Uint8Array, 1 << 16);
   const wayRefStart = u32(1 << 16);
   const wayRefCount = u32(1 << 16);
-  const wayRefs = f64(1 << 20); // concatenated node ids for all routable ways
+  const wayRefs = f64(1 << 20);
   const wayName = u32(1 << 16);
   const wayFlags = new Vec(Uint8Array, 1 << 16);
 
-  // Road names repeat constantly. "Main Street" shows up thousands of times
-  // across a province, so intern them and have edges store an index instead.
   const names: string[] = [''];
   const nameIndex = new Map<string, number>([['', 0]]);
 
   const internName = (tags: TagView): number => {
-    // Prefer the posted name; fall back to the route reference so motorways,
-    // which are usually unnamed, still say "ON 401" rather than nothing.
     const raw = tags.get('name') ?? tags.get('ref') ?? '';
     let idx = nameIndex.get(raw);
     if (idx === undefined) {
@@ -152,8 +89,6 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
   let routableWays = 0;
   let droppedWays = 0;
 
-  // Turn restrictions ride along in pass 1: relations live in the same blob
-  // stream as ways, so collecting them here costs no extra read of the file.
   const restrictions: RawRestriction[] = [];
   let viaWayRestrictions = 0;
 
@@ -169,7 +104,6 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
         const kind = tags.get(type) ?? tags.get('restriction');
         if (!kind) return;
 
-        // `except=motorcar` means this restriction does not apply to us.
         const except = tags.get('except');
         if (except && (except.includes('motorcar') || except.includes('motor_vehicle'))) return;
 
@@ -189,10 +123,7 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
 
         if (fromWay === -1 || toWay === -1) return;
 
-        // A via-way restriction spans a whole intermediate segment (common at
-        // divided-highway crossings). Honouring it means matching a path, not
-        // a single junction; we count them so the gap is visible rather than
-        // silently pretending the turn is legal.
+        // Count via-way restrictions and skip them.
         if (viaNode === -1) {
           if (viaIsWay) viaWayRestrictions++;
           return;
@@ -203,7 +134,6 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
       way(id, refs, tags) {
         const info = evaluateWay(tags);
         if (!info) { droppedWays++; return; }
-        // A way needs two distinct points to be traversable.
         if (refs.length < 2) { droppedWays++; return; }
 
         routableWays++;
@@ -217,7 +147,7 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
 
         for (let i = 0; i < refs.length; i++) {
           wayRefs.push(refs[i]);
-          // Endpoints count double so they always clear the junction threshold.
+          // Count endpoints twice so they always become vertices.
           refCount.increment(refs[i], i === 0 || i === refs.length - 1 ? 2 : 1);
         }
       },
@@ -227,11 +157,6 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
   say(`\r  pass 1/3  ${routableWays.toLocaleString()} routable ways, ` +
       `${refCount.size.toLocaleString()} nodes referenced, ` +
       `${restrictions.length.toLocaleString()} turn restrictions\n`);
-
-  // ---------------------------------------------------------------- pass 2 --
-  // Assign a dense slot to every referenced node and fill in coordinates.
-  // Slots are handed out before reading nodes so pass 2 can write directly
-  // into place instead of buffering.
 
   const slotOf = new IdMap(refCount.capacity);
   const isJunction = new Vec(Uint8Array, refCount.size + 1);
@@ -255,7 +180,7 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
     parsePrimitiveBlock(blob.data, {
       node(id, lat, lon) {
         const slot = slotOf.get(id);
-        if (slot === -1) return; // not on any drivable road
+        if (slot === -1) return;
         nodeLat[slot] = toFixed(lat);
         nodeLon[slot] = toFixed(lon);
         nodeSeen[slot] = 1;
@@ -268,9 +193,6 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
 
   say(`\r  pass 2/3  ${slots.toLocaleString()} coordinates loaded` +
       (missingNodes ? `, ${missingNodes.toLocaleString()} missing (clipped at extract boundary)\n` : '\n'));
-
-  // ---------------------------------------------------------------- pass 3 --
-  // Number the junction slots as vertices, then cut ways at them.
 
   const vertexOf = new Int32Array(slots).fill(-1);
   let vertexCount = 0;
@@ -313,7 +235,7 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
     edgeFrom.push(from);
     edgeTo.push(to);
     edgeLength.push(metres);
-    edgeTime.push(metres / (speedKph / 3.6)); // km/h -> m/s
+    edgeTime.push(metres / (speedKph / 3.6));
     edgeWay.push(id);
     edgeName.push(nameIdx);
     edgeFlags.push(flags);
@@ -332,7 +254,7 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
     const nameIdx = wayName.get(w);
     const flags = wayFlags.get(w);
 
-    let segStartSlot = -1;   // slot of the vertex the current edge began at
+    let segStartSlot = -1;
     let prevSlot = -1;
     let metres = 0;
     interior.length = 0;
@@ -340,8 +262,7 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
     for (let i = 0; i < count; i++) {
       const slot = slotOf.get(wayRefs.get(start + i));
 
-      // A node referenced by a way but absent from the file: the extract was
-      // clipped mid-way. Break the chain rather than inventing geometry.
+      // Stop at missing nodes to avoid connecting gaps.
       if (slot === -1 || !nodeSeen[slot]) {
         segStartSlot = -1;
         prevSlot = -1;
@@ -355,18 +276,13 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
       }
 
       if (segStartSlot === -1) {
-        // Start measuring from the first usable vertex we encounter.
         if (vertexOf[slot] !== -1) { segStartSlot = slot; metres = 0; interior.length = 0; }
       } else if (vertexOf[slot] !== -1) {
         const a = vertexOf[segStartSlot];
         const b = vertexOf[slot];
-        // Skip zero-length self-loops, which appear where a way closes on itself.
         if (a !== b && metres > 0) {
-          // Count the physical road once, even when it yields two directed
-          // edges, so `totalKm` reports centreline length rather than double it.
           totalMetres += metres;
 
-          // Shape points are written once and shared by both directions.
           const geomStart = geomLat.length;
           for (const s of interior) {
             geomLat.push(nodeLat[s]);
@@ -381,7 +297,6 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
         metres = 0;
         interior.length = 0;
       } else if (segStartSlot !== -1) {
-        // An interior shape point: keeps curves looking like curves.
         interior.push(slot);
       }
 

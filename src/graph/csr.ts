@@ -1,21 +1,8 @@
-/**
- * Compressed sparse row adjacency, plus a grid index for nearest vertex lookup.
- *
- * The extractor hands back an unordered edge list, which is useless for search.
- * Expanding one vertex would mean scanning all 3.2 million edges. CSR sorts the
- * edges by source vertex into one flat array and records where each vertex's
- * block starts. Expanding vertex v is then just a walk from offset[v] to
- * offset[v+1]: sequential memory, no pointer chasing, no array per vertex.
- *
- * The sort is a counting sort rather than a comparison sort. The key range is
- * known up front (0 to V), so two linear passes beat O(E log E).
- */
-
 import type { RoadGraph } from './extract.ts';
 import { haversine } from '../util/geo.ts';
 
 export class Csr {
-  /** offset[v]..offset[v+1] is the range of out-edges for vertex v. */
+  // Edges for v start at offset[v] and stop before offset[v + 1].
   offset: Uint32Array;
   target: Uint32Array;
   time: Float32Array;
@@ -28,7 +15,6 @@ export class Csr {
   geomLat: Int32Array;
   geomLon: Int32Array;
 
-  /** Source vertex per edge; the CSR only implies it, instructions need it. */
   source: Uint32Array;
 
   lat: Int32Array;
@@ -39,7 +25,6 @@ export class Csr {
   vertexCount: number;
   edgeCount: number;
 
-  // --- grid index ---
   gridMinLat = 0;
   gridMinLon = 0;
   gridCols = 0;
@@ -58,13 +43,10 @@ export class Csr {
     this.osmId = g.vertexOsmId;
     this.names = g.names;
 
-    // Pass 1: out-degree per vertex, accumulated into offset[v+1] so the
-    // prefix sum below lands each vertex's start in offset[v] directly.
     const offset = new Uint32Array(v + 1);
     for (let i = 0; i < e; i++) offset[g.edgeFrom[i] + 1]++;
     for (let i = 0; i < v; i++) offset[i + 1] += offset[i];
 
-    // Pass 2: scatter. `cursor` tracks the next free slot per vertex.
     const cursor = offset.slice(0, v);
     const target = new Uint32Array(e);
     const time = new Float32Array(e);
@@ -105,15 +87,6 @@ export class Csr {
     this.buildGrid();
   }
 
-  /**
-   * A uniform grid over the bounding box, for nearest vertex queries.
-   *
-   * A k-d tree would look better on paper, but road vertices are dense and
-   * fairly even inside populated areas, and a grid needs no tree walk and no
-   * object per node. Just two typed arrays built by the same counting sort as
-   * above. Cell size aims for a handful of vertices per cell, and a query
-   * expands ring by ring until the best hit is provably the closest.
-   */
   private buildGrid(): void {
     const n = this.vertexCount;
     if (n === 0) return;
@@ -127,7 +100,6 @@ export class Csr {
       if (lo > maxLon) maxLon = lo;
     }
 
-    // Target ~4 vertices per cell.
     const targetCells = Math.max(1, Math.ceil(n / 4));
     const spanLat = Math.max(1, maxLat - minLat);
     const spanLon = Math.max(1, maxLon - minLon);
@@ -160,13 +132,7 @@ export class Csr {
     this.cellItems = items;
   }
 
-  /**
-   * Nearest vertex to a fixed-point coordinate, or -1 if the graph is empty.
-   *
-   * Expands in square rings. Once a candidate is found at ring r, one more
-   * ring is searched before stopping: a vertex in ring r+1 can still be closer
-   * than one in the far corner of ring r.
-   */
+  // Check one extra ring for closer junctions.
   nearest(lat: number, lon: number): number {
     if (this.vertexCount === 0) return -1;
 
@@ -189,7 +155,6 @@ export class Csr {
         if (r < 0 || r >= this.gridRows) continue;
         for (let c = cLo; c <= cHi; c++) {
           if (c < 0 || c >= this.gridCols) continue;
-          // Only the perimeter is new on each ring.
           if (ring > 0 && r !== rLo && r !== rHi && c !== cLo && c !== cHi) continue;
 
           const cell = r * this.gridCols + c;
@@ -207,13 +172,6 @@ export class Csr {
     return best;
   }
 
-  /**
-   * Full shape of an edge, source vertex through target vertex inclusive,
-   * appended to `out` as alternating fixed-point lat, lon.
-   *
-   * Interior points are shared between the two directions of a road, so an
-   * edge flagged reversed walks the same range backwards.
-   */
   edgeShape(edge: number, out: number[]): void {
     const a = this.source[edge];
     const b = this.target[edge];
@@ -229,11 +187,6 @@ export class Csr {
     out.push(this.lat[b], this.lon[b]);
   }
 
-  /**
-   * Visit every vertex whose coordinates fall inside the box.
-   * Walks only the grid cells the box overlaps, so cost scales with the area
-   * asked for rather than the size of the province.
-   */
   forEachVertexInBox(
     minLat: number, minLon: number, maxLat: number, maxLon: number,
     fn: (vertex: number) => void,
@@ -258,7 +211,6 @@ export class Csr {
     }
   }
 
-  /** Bounding box of the whole graph, in fixed-point coordinates. */
   bounds(): { minLat: number; minLon: number; maxLat: number; maxLon: number } {
     return {
       minLat: this.gridMinLat,

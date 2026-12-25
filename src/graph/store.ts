@@ -1,22 +1,6 @@
-/**
- * Binary cache for the built graph.
- *
- * Rebuilding Ontario from the .pbf takes about 90 seconds, nearly all of it
- * spent decompressing and decoding blobs that were already decoded once. Tuning
- * contraction means loading the graph dozens of times, so write it once and
- * read it back in about a second instead.
- *
- * Layout is an 8 byte magic, a JSON header listing each section's byte range,
- * then the raw typed array buffers end to end. Reads slice and copy rather than
- * making views in place. A Float64Array view needs 8 byte alignment that a
- * packed layout will not always give you, and the copy only costs milliseconds.
- */
-
 import { readFile, writeFile, stat } from 'node:fs/promises';
 import type { RoadGraph, RawRestriction, ExtractStats } from './extract.ts';
 
-// Kept as is on purpose. This is the on disk format tag, not the project name,
-// so changing it would invalidate every cache already built.
 const MAGIC = 'ATLASG04';
 
 interface Section { off: number; len: number }
@@ -31,8 +15,6 @@ interface Header {
 }
 
 export async function saveGraph(path: string, g: RoadGraph): Promise<number> {
-  // Restriction kinds are a tiny closed vocabulary; intern them so the
-  // per-restriction cost is one byte instead of a string.
   const kinds: string[] = [];
   const kindIndex = new Map<string, number>();
   const restKind = new Uint8Array(g.restrictions.length);
@@ -108,8 +90,7 @@ export async function loadGraph(path: string): Promise<RoadGraph> {
   const header: Header = JSON.parse(buf.subarray(headerStart, headerStart + headerLen).toString('utf8'));
   const base = headerStart + headerLen;
 
-  // slice() copies, which sidesteps the alignment constraints that would make
-  // a zero-copy view unsafe here.
+  // Copy the bytes to avoid alignment errors.
   const read = <T>(name: string, Ctor: new (b: ArrayBuffer) => T): T => {
     const s = header.sections[name];
     return new Ctor(buf.buffer.slice(buf.byteOffset + base + s.off, buf.byteOffset + base + s.off + s.len));
@@ -151,10 +132,6 @@ export async function loadGraph(path: string): Promise<RoadGraph> {
   };
 }
 
-/**
- * Load `<source>.graph` when it exists and is newer than the source .pbf,
- * otherwise build from the .pbf and cache the result.
- */
 export async function loadOrBuild(
   pbfPath: string,
   build: (p: string) => Promise<RoadGraph>,
@@ -174,7 +151,7 @@ export async function loadOrBuild(
       return g;
     }
   } catch {
-    // No cache, or it is stale/unreadable: fall through and rebuild.
+    // Rebuild if the cache cannot be read.
   }
 
   const g = await build(pbfPath);
