@@ -1,20 +1,3 @@
-/**
- * Round trip test for the PBF decoder.
- *
- * This builds a real .osm.pbf file byte by byte: string table, delta encoded
- * dense nodes, ways, a turn restriction relation, zlib compression, blob
- * framing. Then it reads the whole thing back through the real decoder and
- * checks it comes out exactly as it went in.
- *
- * The values are picked to hit the parts that are easy to get wrong:
- *   negative coordinates, so zigzag matters
- *   a node id past 2^32, so the varint spills into the high word
- *   untagged nodes mixed in with tagged ones, for the keys_vals terminator
- *   way refs that jump backwards, so some deltas are negative
- *
- * Run it with: node test/selftest.ts
- */
-
 import { deflateSync } from 'node:zlib';
 import { writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -23,13 +6,10 @@ import { readBlobs } from '../src/pbf/blob.ts';
 import { parsePrimitiveBlock } from '../src/pbf/primitive.ts';
 import type { Member } from '../src/pbf/primitive.ts';
 
-// ---------------------------------------------------------------- encoder ---
-
 class Writer {
   bytes: number[] = [];
 
   varint(v: number): this {
-    // Split into 32-bit halves so values above 2^32 encode correctly.
     let lo = v >>> 0;
     let hi = Math.floor(v / 4294967296) >>> 0;
     while (hi > 0 || lo > 0x7f) {
@@ -49,7 +29,6 @@ class Writer {
     return this.varint((field << 3) | wire);
   }
 
-  /** Length-delimited raw bytes. */
   bytesField(field: number, data: ArrayLike<number>): this {
     this.tag(field, 2).varint(data.length);
     for (let i = 0; i < data.length; i++) this.bytes.push(data[i]);
@@ -89,7 +68,6 @@ class Writer {
   }
 }
 
-/** Delta-encode an absolute series. */
 function deltas(values: number[]): number[] {
   const out: number[] = [];
   let prev = 0;
@@ -100,12 +78,9 @@ function deltas(values: number[]): number[] {
   return out;
 }
 
-/** Encode degrees to the fixed-point units the format stores (granularity 100). */
 function fixed(deg: number): number {
   return Math.round(deg * 1e9 / 100);
 }
-
-// ------------------------------------------------------------- fixtures ----
 
 const STRINGS = ['', 'highway', 'residential', 'name', 'Ouellette Ave', 'motorway',
                  'type', 'restriction', 'no_left_turn', 'oneway', 'yes', 'from', 'via', 'to'];
@@ -113,8 +88,7 @@ const S = new Map(STRINGS.map((s, i) => [s, i]));
 
 interface ExpectedNode { id: number; lat: number; lon: number; tags: Record<string, string> }
 
-// Windsor, Ontario coordinates: negative longitude exercises zigzag.
-// The last id is deliberately above 2^32.
+// Test negative coordinates and IDs larger than 32 bits.
 const NODES: ExpectedNode[] = [
   { id: 1,           lat: 42.3149, lon: -83.0364, tags: {} },
   { id: 2,           lat: 42.3155, lon: -83.0370, tags: { highway: 'residential' } },
@@ -122,7 +96,7 @@ const NODES: ExpectedNode[] = [
   { id: 12_345_678_901, lat: 42.3170, lon: -83.0399, tags: { name: 'Ouellette Ave', highway: 'motorway' } },
 ];
 
-// Refs jump backwards, forcing negative deltas.
+// Backward jumps test negative deltas.
 const WAY_REFS = [12_345_678_901, 2, 900, 1];
 const WAY_ID = 555_000_111;
 const WAY_TAGS: Record<string, string> = { highway: 'residential', name: 'Ouellette Ave', oneway: 'yes' };
@@ -143,7 +117,6 @@ function buildPrimitiveBlock(): Uint8Array {
 
   const group = new Writer();
 
-  // --- DenseNodes ---
   const dense = new Writer();
   dense.packedSvarint(1, deltas(NODES.map(n => n.id)));
   dense.packedSvarint(8, deltas(NODES.map(n => fixed(n.lat))));
@@ -153,12 +126,11 @@ function buildPrimitiveBlock(): Uint8Array {
     for (const [k, v] of Object.entries(n.tags)) {
       kv.push(S.get(k)!, S.get(v)!);
     }
-    kv.push(0); // terminator, present even for untagged nodes
+    kv.push(0);
   }
   dense.packedVarint(10, kv);
   group.message(2, dense);
 
-  // --- Way ---
   const way = new Writer();
   way.varintField(1, WAY_ID);
   way.packedVarint(2, Object.keys(WAY_TAGS).map(k => S.get(k)!));
@@ -166,7 +138,6 @@ function buildPrimitiveBlock(): Uint8Array {
   way.packedSvarint(8, deltas(WAY_REFS));
   group.message(3, way);
 
-  // --- Relation (turn restriction) ---
   const rel = new Writer();
   rel.varintField(1, REL_ID);
   rel.packedVarint(2, [S.get('type')!, S.get('restriction')!]);
@@ -177,17 +148,16 @@ function buildPrimitiveBlock(): Uint8Array {
   group.message(4, rel);
 
   block.message(2, group);
-  block.varintField(17, 100); // granularity
+  block.varintField(17, 100);
   return block.toUint8();
 }
 
-/** Wrap a payload in Blob + BlobHeader + big-endian length prefix. */
 function frame(type: string, payload: Uint8Array): Uint8Array {
   const compressed = deflateSync(payload);
 
   const blob = new Writer();
-  blob.varintField(2, payload.length);        // raw_size
-  blob.bytesField(3, compressed);             // zlib_data
+  blob.varintField(2, payload.length);
+  blob.bytesField(3, compressed);
   const blobBytes = blob.toUint8();
 
   const header = new Writer();
@@ -196,7 +166,7 @@ function frame(type: string, payload: Uint8Array): Uint8Array {
   const headerBytes = header.toUint8();
 
   const out = new Uint8Array(4 + headerBytes.length + blobBytes.length);
-  new DataView(out.buffer).setUint32(0, headerBytes.length, false); // big-endian
+  new DataView(out.buffer).setUint32(0, headerBytes.length, false);
   out.set(headerBytes, 4);
   out.set(blobBytes, 4 + headerBytes.length);
   return out;
@@ -204,7 +174,7 @@ function frame(type: string, payload: Uint8Array): Uint8Array {
 
 function buildFile(): Uint8Array {
   const headerBlock = new Writer();
-  headerBlock.stringField(4, 'OsmSchema-V0.6'); // required_features
+  headerBlock.stringField(4, 'OsmSchema-V0.6');
   const a = frame('OSMHeader', headerBlock.toUint8());
   const b = frame('OSMData', buildPrimitiveBlock());
   const out = new Uint8Array(a.length + b.length);
@@ -212,8 +182,6 @@ function buildFile(): Uint8Array {
   out.set(b, a.length);
   return out;
 }
-
-// ----------------------------------------------------------------- checks ---
 
 let passed = 0;
 let failed = 0;
@@ -230,7 +198,6 @@ function check(name: string, actual: unknown, expected: unknown): void {
   }
 }
 
-/** Coordinates round-trip through fixed point, so compare at 1e-7 degrees. */
 function near(a: number, b: number): boolean {
   return Math.abs(a - b) < 1e-7;
 }
