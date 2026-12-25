@@ -1,16 +1,3 @@
-/**
- * HTTP server for the viewer.
- *
- * Everything expensive happens once at startup and stays in memory: decoding,
- * graph build, contraction. After that a request is just reads against typed
- * arrays, which is what makes a 1 ms route query mean anything end to end.
- *
- * Road geometry goes out as binary, not JSON. A viewport over downtown Toronto
- * is tens of thousands of segments. As JSON that is megabytes of ASCII to
- * serialise and parse on every single pan, and it visibly stutters. Packed into
- * Float32Arrays it is a fraction of the size and the browser does no parsing.
- */
-
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -30,18 +17,8 @@ import { toFixed, toDeg, haversine } from './util/geo.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-/** Cap on segments returned per viewport request. */
 const MAX_SEGMENTS = 90_000;
 
-/**
- * Minimum speed (km/h) required for a road to be drawn, by how wide the
- * viewport is in degrees of longitude.
- *
- * I never stored the OSM highway class per edge, but speed stands in for it
- * well enough. The profile gives motorways 100 km/h and service roads 15. Zoom
- * out and only the fast roads get drawn, which is roughly the road hierarchy a
- * map should show at that scale.
- */
 function speedFloorFor(spanLon: number): number {
   if (spanLon > 6) return 95;
   if (spanLon > 3) return 80;
@@ -78,9 +55,6 @@ export async function startServer(pbfPath: string, port: number): Promise<void> 
     vertices: csr.vertexCount, edges: csr.edgeCount,
   };
 
-  // Read per request rather than caching at boot: the page is the part most
-  // likely to be edited while the server is up, and reloading a few KB is
-  // nothing next to keeping a contracted province resident.
   const htmlPath = join(HERE, '..', 'web', 'index.html');
 
   const server = createServer((req, res) => {
@@ -130,9 +104,6 @@ async function handle(
     return;
   }
 
-  // Capture the current canvas to a file. Useful for putting real map views in
-  // the README without a screenshot tool, and for eyeballing renders from a
-  // headless environment. Bound to localhost by virtue of the server itself.
   if (url.pathname === '/api/snapshot' && req.method === 'POST') {
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(c as Buffer);
@@ -148,12 +119,7 @@ async function handle(
   res.end('not found');
 }
 
-/**
- * Road segments inside a viewport, packed binary.
- *
- * Layout: [uint32 count][float32 x 4 x count coords][uint8 x count class]
- * Coords start at byte 4, which keeps the Float32Array 4-byte aligned.
- */
+// Send the segment count, then coordinates, then road classes.
 function roads(csr: Csr, url: URL): Buffer {
   const p = (k: string, d: number) => {
     const v = Number(url.searchParams.get(k));
@@ -176,7 +142,6 @@ function roads(csr: Csr, url: URL): Buffer {
   csr.forEachVertexInBox(minLat, minLon, maxLat, maxLon, (v) => {
     if (truncated) return;
     for (let e = csr.offset[v]; e < csr.offset[v + 1]; e++) {
-      // Each undirected road yields two edges; draw only one of them.
       if (csr.target[e] < v) continue;
 
       const metres = csr.length[e];
@@ -207,14 +172,13 @@ function roads(csr: Csr, url: URL): Buffer {
   return out;
 }
 
-/** Coarse road class from speed, used only to pick a colour and width. */
 function classify(kph: number): number {
-  if (kph >= 90) return 0;  // motorway
-  if (kph >= 70) return 1;  // trunk
-  if (kph >= 55) return 2;  // primary
-  if (kph >= 40) return 3;  // secondary
-  if (kph >= 25) return 4;  // residential
-  return 5;                 // service
+  if (kph >= 90) return 0;
+  if (kph >= 70) return 1;
+  if (kph >= 55) return 2;
+  if (kph >= 40) return 3;
+  if (kph >= 25) return 4;
+  return 5;
 }
 
 function route(csr: Csr, router: TurnAwareRouter, url: URL): object {
@@ -240,8 +204,6 @@ function route(csr: Csr, router: TurnAwareRouter, url: URL): object {
 
   if (!r) return { ok: false, error: 'no route found (disconnected road network)' };
 
-  // Stitch every edge's shape into one polyline, dropping the duplicated
-  // junction shared by consecutive edges.
   const coords: number[] = [];
   const shape: number[] = [];
   for (const e of r.edges) {

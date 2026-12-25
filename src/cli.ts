@@ -1,10 +1,3 @@
-/**
- * Command line entry point.
- *
- * Usage:
- *   node src/cli.ts scan <file.osm.pbf>    inventory an extract
- */
-
 import { readBlobs } from './pbf/blob.ts';
 import { parsePrimitiveBlock } from './pbf/primitive.ts';
 import { buildGraph } from './graph/extract.ts';
@@ -31,12 +24,6 @@ function bar(label: string, value: number, max: number, width = 28): string {
   return `  ${label.padEnd(14)} ${'#'.repeat(filled).padEnd(width)} ${fmt(value).padStart(11)}`;
 }
 
-/**
- * Walk an extract and report what is in it.
- *
- * This is the smoke test for the whole ingest path: if the counts look sane and
- * the bounding box lands where the extract claims to be, the decoder is sound.
- */
 async function scan(path: string): Promise<void> {
   let nodes = 0;
   let ways = 0;
@@ -44,8 +31,6 @@ async function scan(path: string): Promise<void> {
   let blobs = 0;
   let taggedNodes = 0;
 
-  // Which highway types are present, and how many ways of each. This is the
-  // input to the routing profile we build next.
   const highways = new Map<string, number>();
   let restrictions = 0;
 
@@ -102,7 +87,6 @@ async function scan(path: string): Promise<void> {
   console.log();
 }
 
-/** Build the routing graph and report its shape. */
 async function build(path: string): Promise<void> {
   console.log(`\nBuilding routing graph from ${path}\n`);
   const g = await loadOrBuild(path, buildGraph);
@@ -124,14 +108,6 @@ async function build(path: string): Promise<void> {
   console.log(`  build time       ${s.seconds.toFixed(1)}s\n`);
 }
 
-/**
- * Where a contracted hierarchy is cached.
- *
- * A hierarchy is only valid for one graph and one metric. An ordering built for
- * time gives wrong answers for distance queries, so both go in the filename.
- * Every command has to agree on this, or one writes a cache the next never
- * finds and silently re contracts for eight minutes.
- */
 function hierarchyPath(pbfPath: string, kind: 'road' | 'turn', metric: string): string {
   const base = pbfPath.replace(/\.osm\.pbf$/, '');
   return `${base}.${kind === 'turn' ? 'chturn' : 'ch'}-${metric}`;
@@ -143,7 +119,6 @@ function hms(seconds: number): string {
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
-/** Route between two lat,lon pairs. */
 async function route(path: string, fromArg: string, toArg: string, metric: 'time' | 'distance'): Promise<void> {
   const parse = (s: string, label: string): [number, number] => {
     const parts = s.split(',').map(x => parseFloat(x.trim()));
@@ -186,8 +161,6 @@ async function route(path: string, fromArg: string, toArg: string, metric: 'time
   }
   console.log();
 
-  // Route over the turn-aware hierarchy. Contraction is cached, so this is a
-  // one-time cost the first time a given extract and metric are used.
   const ex = expand(csr, turns, metric);
   const contracted = await loadOrContract(
     hierarchyPath(path, 'turn', metric), ex.vertexCount, ex.turnCount, () => preprocess(ex),
@@ -198,7 +171,6 @@ async function route(path: string, fromArg: string, toArg: string, metric: 'time
   const r = router.route(src, dst);
   if (!r) { console.error('  no route found (disconnected)\n'); process.exitCode = 1; return; }
 
-  // Total the other metric along the path for reporting.
   let metres = 0;
   let seconds = 0;
   for (const e of r.edges) { metres += csr.length[e]; seconds += csr.time[e]; }
@@ -211,7 +183,6 @@ async function route(path: string, fromArg: string, toArg: string, metric: 'time
               `(${(100 * r.settled / ex.vertexCount).toFixed(3)}% of graph)`);
   console.log(`  query time       ${r.millis.toFixed(2)}ms`);
 
-  // Verify against the slow turn-aware search, and show what restrictions cost.
   const oracle = edgeDijkstra(csr, src, dst, metric, turns);
   if (oracle) {
     const diff = Math.abs(r.cost - oracle.cost);
@@ -230,7 +201,6 @@ async function route(path: string, fromArg: string, toArg: string, metric: 'time
 
   const steps = formatInstructions(buildInstructions(csr, r.edges));
   console.log(`  directions (${fmt(steps.length)} steps):`);
-  // Long routes produce dozens of steps; show the ends and elide the middle.
   const show = 14;
   if (steps.length <= show) {
     for (const s of steps) console.log(`    ${s}`);
@@ -242,7 +212,6 @@ async function route(path: string, fromArg: string, toArg: string, metric: 'time
   console.log();
 }
 
-/** Measure how much turn restrictions change routes across random pairs. */
 async function bench(path: string, count: number, minKm: number, maxKm: number): Promise<void> {
   console.log(`\nLoading graph from ${path}...`);
   const g = await loadOrBuild(path, buildGraph);
@@ -268,11 +237,6 @@ async function bench(path: string, count: number, minKm: number, maxKm: number):
               `${(r.freeMs / Math.max(1, r.routed)).toFixed(0)}ms unrestricted\n`);
 }
 
-/**
- * Preprocess with contraction hierarchies, then verify every sampled query
- * against plain Dijkstra. A speedup that returns wrong answers is not a
- * speedup, so correctness is checked before any timing is reported.
- */
 async function ch(path: string, count: number): Promise<void> {
   console.log(`\nLoading graph from ${path}...`);
   const g = await loadOrBuild(path, buildGraph);
@@ -290,7 +254,6 @@ async function ch(path: string, count: number): Promise<void> {
   console.log(`  preprocess time  ${cs.seconds.toFixed(1)}s`);
   console.log(`  memory           ${(contracted.bytes / 1e6).toFixed(0)} MB\n`);
 
-  // Long pairs: the regime where Dijkstra is worst and CH should shine.
   const pairs = samplePairs(csr, count, 20, 600);
   console.log(`Validating ${fmt(pairs.length)} random long-distance queries...\n`);
 
@@ -316,7 +279,7 @@ async function ch(path: string, count: number): Promise<void> {
     chMs += fast.millis; djMs += slow.millis;
     chSettled += fast.settled; djSettled += slow.settled;
 
-    // Float32 weights summed in different orders differ in the last bits.
+    // Adding costs in a different order can affect rounding.
     const diff = Math.abs(fast.cost - slow.cost);
     if (diff > worstAbs) worstAbs = diff;
     if (diff > 1e-6 * Math.max(1, slow.cost)) mismatches++;
@@ -334,11 +297,6 @@ async function ch(path: string, count: number): Promise<void> {
   if (mismatches > 0) process.exitCode = 1;
 }
 
-/**
- * Turn-aware CH: contract the edge-expanded graph, then verify against the
- * turn-aware Dijkstra oracle. This is the configuration where fast and correct
- * finally agree.
- */
 async function chturn(path: string, count: number): Promise<void> {
   console.log(`\nLoading graph from ${path}...`);
   const g = await loadOrBuild(path, buildGraph);
@@ -365,7 +323,6 @@ async function chturn(path: string, count: number): Promise<void> {
 
   const router = new TurnAwareRouter(csr, turns, ex, contracted, 'time');
 
-  // Short pairs: the regime where restrictions actually bind.
   const pairs = samplePairs(csr, count, 2, 30);
   console.log(`Validating ${fmt(pairs.length)} queries against turn-aware Dijkstra...\n`);
 
