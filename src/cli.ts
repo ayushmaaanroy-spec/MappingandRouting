@@ -12,7 +12,7 @@ import { expand } from './graph/expanded.ts';
 import { TurnAwareRouter } from './route/ch_turn.ts';
 import { loadOrContract } from './route/ch_store.ts';
 import { startServer } from './server.ts';
-import { buildInstructions, formatInstructions } from './route/instructions.ts';
+import { buildInstructions, formatDuration, formatInstructions } from './route/instructions.ts';
 import { toFixed, toDeg, haversine } from './util/geo.ts';
 
 function fmt(n: number): string {
@@ -113,12 +113,6 @@ function hierarchyPath(pbfPath: string, kind: 'road' | 'turn', metric: string): 
   return `${base}.${kind === 'turn' ? 'chturn' : 'ch'}-${metric}`;
 }
 
-function hms(seconds: number): string {
-  const h = Math.floor(seconds / 3600);
-  const m = Math.round((seconds % 3600) / 60);
-  return h > 0 ? `${h}h ${m}m` : `${m}m`;
-}
-
 async function route(path: string, fromArg: string, toArg: string, metric: 'time' | 'distance'): Promise<void> {
   const parse = (s: string, label: string): [number, number] => {
     const parts = s.split(',').map(x => parseFloat(x.trim()));
@@ -175,7 +169,7 @@ async function route(path: string, fromArg: string, toArg: string, metric: 'time
 
   console.log(`  optimising for   ${metric}`);
   console.log(`  distance         ${(metres / 1000).toFixed(1)} km`);
-  console.log(`  travel time      ${hms(seconds)}`);
+  console.log(`  travel time      ${formatDuration(seconds)}`);
   console.log(`  road segments    ${fmt(r.edges.length)}`);
   console.log(`  settled          ${fmt(r.settled)} turn-graph vertices ` +
               `(${(100 * r.settled / ex.vertexCount).toFixed(3)}% of graph)`);

@@ -165,11 +165,12 @@ function viewport() {
   return { minLat, minLon, maxLat, maxLon };
 }
 function fmtDur(s) {
-  const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
-  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+  const minutes = Math.round(s / 60), h = Math.floor(minutes / 60);
+  return h > 0 ? `${h}h ${minutes % 60}m` : `${minutes}m`;
 }
 function fmtDist(m) {
-  return m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m / 10) * 10} m`;
+  const rounded = Math.round(m / 10) * 10;
+  return rounded >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${rounded} m`;
 }
 
 let meta = null;
@@ -324,6 +325,7 @@ async function requestRoute() {
     let text;
     if (s.type === 'depart') text = `Head out on ${road}`;
     else if (s.type === 'arrive') text = 'Arrive at your destination';
+    else if (s.type === 'roundabout' && !s.exit) text = 'Enter the roundabout';
     else if (s.type === 'roundabout') text = `At the roundabout, take exit ${s.exit} onto ${road}`;
     else if (s.modifier === 'uturn') text = `Make a U-turn onto ${road}`;
     else if (s.type === 'continue' || s.modifier === 'straight') text = `Continue onto ${road}`;

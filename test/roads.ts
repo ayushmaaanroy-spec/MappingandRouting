@@ -1,30 +1,7 @@
-import type { OsmData, OsmRelation } from './osm_writer.ts';
-import { load, restriction, stops } from './small_map.ts';
-import type { Router } from './small_map.ts';
+import type { OsmRelation } from './osm_writer.ts';
+import { load, map, restriction, trip } from './small_map.ts';
+import type { Road, Router, Tags } from './small_map.ts';
 import { check, finish } from './check.ts';
-
-type Tags = Record<string, string>;
-type Road = [id: number, refs: number[], tags?: Tags];
-
-// Node 23 is in row 2, column 3 of a grid with 200 m steps.
-function map(roads: Road[], relations: OsmRelation[] = [], nodeTags: Record<number, Tags> = {}): OsmData {
-  const used = [...new Set(roads.flatMap(([, refs]) => refs))].filter(id => id < 100);
-  return {
-    nodes: used.map(id => ({
-      id,
-      lat: 42.3 - Math.floor(id / 10) * 0.0018,
-      lon: -83.0 + (id % 10) * 0.0024,
-      tags: nodeTags[id] ?? {},
-    })),
-    ways: roads.map(([id, refs, tags]) => ({ id, refs, tags: { highway: 'residential', ...tags } })),
-    relations,
-  };
-}
-
-function trip(r: Router, from: number, to: number): number[] | null {
-  const s = r.csr.osmId.indexOf(from);
-  return stops(r.csr, s, r.turn.route(s, r.csr.osmId.indexOf(to))?.edges);
-}
 
 function ways(r: Router): number[] {
   return [...new Set(r.csr.way)].sort((a, b) => a - b);

@@ -113,6 +113,7 @@ changed routes were 1.12% slower on average and 10.4% at worst.
 and reads it back. `test/routing.ts` checks a few routes worked out by hand, then
 compares both hierarchies with Dijkstra on randomly generated towns.
 `test/roads.ts` checks which roads and turns are kept from small hand made maps.
+`test/directions.ts` checks the turn by turn text.
 `test/cache.ts` checks that saved files are rebuilt when the map changes or a save
 was cut short.
 
@@ -125,7 +126,7 @@ had a route.
 - There is no address search, only coordinates.
 - 1,230 turn restrictions are skipped because they go through a whole road
   instead of a single junction.
-- Directions don't include lanes or exit numbers.
+- Directions don't include lanes or the exit numbers of highways.
 - The viewer guesses road type from speed, so the map looks patchy when zoomed
   out to the whole province.
 
