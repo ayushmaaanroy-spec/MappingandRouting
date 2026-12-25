@@ -1,21 +1,3 @@
-/**
- * Open-addressing hash map from OSM ids to uint32 values.
- *
- * A JS `Map<number, number>` boxes every entry into a hash-table record with
- * pointers; measured cost is roughly 60-90 bytes per entry. Ontario needs
- * ~20 million entries to count node references, which is well over a gigabyte
- * of overhead for what is morally an array of pairs.
- *
- * This stores keys and values in two parallel typed arrays: 12 bytes per slot,
- * no per-entry objects, nothing for the GC to trace. At 0.7 load factor that is
- * ~17 bytes per live entry, a 4-5x saving, and lookups stay in cache.
- *
- * Collisions use linear probing, which is kinder to the cache line than
- * chaining. There is no delete. Nothing here needs it, and leaving it out means
- * no tombstones to deal with.
- */
-
-/** Key 0 marks an empty slot. OSM ids start at 1, so this is unambiguous. */
 const EMPTY = 0;
 
 const MAX_LOAD = 0.7;
@@ -40,14 +22,6 @@ export class IdMap {
     return this.keys.length;
   }
 
-  /**
-   * Hash a value that may exceed 32 bits.
-   *
-   * OSM ids run past 2^32, so hashing only the low word would collide heavily
-   * once ids cross that boundary. We fold the high word in with a golden-ratio
-   * multiply, then run murmur3's finalizer to spread bits into the low
-   * positions that the mask actually selects.
-   */
   private hash(id: number): number {
     const lo = id >>> 0;
     const hi = Math.floor(id / 4294967296);
@@ -57,7 +31,7 @@ export class IdMap {
     return (h ^ (h >>> 16)) & this.mask;
   }
 
-  /** Returns the stored value, or -1 if the key is absent. */
+  // Returns -1 for a missing key.
   get(id: number): number {
     const { keys, mask } = this;
     let i = this.hash(id);
@@ -89,13 +63,6 @@ export class IdMap {
     }
   }
 
-  /**
-   * Add `delta` to the value for `id`, inserting it if absent.
-   * Saturates at 0xffffffff rather than wrapping.
-   *
-   * This is the reference-counting primitive the graph extractor runs ~20
-   * million times, so it is a single probe rather than a get-then-set pair.
-   */
   increment(id: number, delta = 1): number {
     const { keys, mask } = this;
     let i = this.hash(id);
@@ -116,7 +83,6 @@ export class IdMap {
     }
   }
 
-  /** Double capacity and reinsert. Amortized O(1) per insert overall. */
   private grow(): void {
     const oldKeys = this.keys;
     const oldVals = this.vals;
@@ -138,7 +104,6 @@ export class IdMap {
     }
   }
 
-  /** Iterate live entries. Order is unspecified and changes across growth. */
   forEach(fn: (id: number, value: number) => void): void {
     const { keys, vals } = this;
     for (let i = 0; i < keys.length; i++) {
@@ -146,7 +111,6 @@ export class IdMap {
     }
   }
 
-  /** Approximate heap footprint in bytes. */
   get bytes(): number {
     return this.keys.length * 12;
   }

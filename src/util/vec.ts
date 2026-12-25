@@ -1,12 +1,3 @@
-/**
- * Growable typed arrays.
- *
- * The extractor does not know how many edges a province has until it has read
- * it, and we refuse to hold a JS array of millions of boxed numbers. These are
- * the typed-array equivalent of push-back vectors: amortized O(1) append,
- * geometric growth, and a `trim()` that hands back an exactly-sized view.
- */
-
 type TypedArray = Float64Array | Float32Array | Uint32Array | Int32Array | Uint8Array;
 type Ctor<T extends TypedArray> = { new (n: number): T; BYTES_PER_ELEMENT: number };
 
@@ -27,7 +18,6 @@ export class Vec<T extends TypedArray> {
     return i;
   }
 
-  /** Ensure capacity for at least `n` elements total. */
   reserve(n: number): void {
     if (n <= this.data.length) return;
     const next = new this.ctor(n);
@@ -43,7 +33,7 @@ export class Vec<T extends TypedArray> {
     this.data[i] = v;
   }
 
-  /** A view of exactly the used region. Shares the buffer; does not copy. */
+  // The result shares the original buffer.
   trim(): T {
     return this.data.subarray(0, this.length) as T;
   }
