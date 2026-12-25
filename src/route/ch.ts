@@ -7,7 +7,7 @@ export interface SearchGraph {
   vertexCount: number;
   offset: Uint32Array;
   target: Uint32Array;
-  weight: ArrayLike<number>;
+  weight: Float32Array;
 }
 
 export function roadSearchGraph(csr: Csr, metric: Metric = 'time'): SearchGraph {

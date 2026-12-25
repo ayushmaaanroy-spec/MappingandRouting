@@ -7,7 +7,7 @@ import { TurnTable } from './graph/restrictions.ts';
 import { dijkstra } from './route/dijkstra.ts';
 import { edgeDijkstra } from './route/edge_dijkstra.ts';
 import { samplePairs, compareRestrictions } from './route/validate.ts';
-import { preprocess, ChQuery, roadSearchGraph } from './route/ch.ts';
+import { ChQuery, roadSearchGraph } from './route/ch.ts';
 import { expand } from './graph/expanded.ts';
 import { TurnAwareRouter } from './route/ch_turn.ts';
 import { loadOrContract } from './route/ch_store.ts';
@@ -162,9 +162,7 @@ async function route(path: string, fromArg: string, toArg: string, metric: 'time
   console.log();
 
   const ex = expand(csr, turns, metric);
-  const contracted = await loadOrContract(
-    hierarchyPath(path, 'turn', metric), ex.vertexCount, ex.turnCount, () => preprocess(ex),
-  );
+  const contracted = await loadOrContract(hierarchyPath(path, 'turn', metric), ex);
   const router = new TurnAwareRouter(csr, turns, ex, contracted, metric);
   console.log();
 
@@ -245,9 +243,7 @@ async function ch(path: string, count: number): Promise<void> {
 
   console.log('Contracting...');
   const sg = roadSearchGraph(csr, 'time');
-  const contracted = await loadOrContract(
-    hierarchyPath(path, 'road', 'time'), sg.vertexCount, csr.edgeCount, () => preprocess(sg),
-  );
+  const contracted = await loadOrContract(hierarchyPath(path, 'road', 'time'), sg);
   const cs = contracted.stats;
   console.log(`  shortcuts        ${fmt(cs.shortcuts)}  (+${(100 * cs.shortcuts / cs.originalEdges).toFixed(1)}% edges)`);
   console.log(`  max degree       ${fmt(cs.maxDegree)}`);
@@ -312,9 +308,7 @@ async function chturn(path: string, count: number): Promise<void> {
   console.log(`  expand time      ${ex.seconds.toFixed(1)}s\n`);
 
   console.log('Contracting the turn graph...');
-  const contracted = await loadOrContract(
-    hierarchyPath(path, 'turn', 'time'), ex.vertexCount, ex.turnCount, () => preprocess(ex),
-  );
+  const contracted = await loadOrContract(hierarchyPath(path, 'turn', 'time'), ex);
   const cs = contracted.stats;
   console.log(`  shortcuts        ${fmt(cs.shortcuts)}  (+${(100 * cs.shortcuts / cs.originalEdges).toFixed(1)}%)`);
   console.log(`  max degree       ${fmt(cs.maxDegree)}`);

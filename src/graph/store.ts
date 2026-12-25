@@ -1,20 +1,20 @@
-import { readFile, writeFile, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import type { RoadGraph, RawRestriction, ExtractStats } from './extract.ts';
+import { readCache, trySave, writeCache } from '../util/cache.ts';
 
-const MAGIC = 'ATLASG04';
+const MAGIC = 'ATLASG05';
 
-interface Section { off: number; len: number }
-interface Header {
-  vertices: number;
-  edges: number;
+export interface Source { size: number; mtimeMs: number }
+
+interface Info {
+  source: Source;
   restrictions: number;
   kinds: string[];
   names: string[];
   stats: ExtractStats;
-  sections: Record<string, Section>;
 }
 
-export async function saveGraph(path: string, g: RoadGraph): Promise<number> {
+export async function saveGraph(path: string, g: RoadGraph, source: Source): Promise<number> {
   const kinds: string[] = [];
   const kindIndex = new Map<string, number>();
   const restKind = new Uint8Array(g.restrictions.length);
@@ -35,7 +35,8 @@ export async function saveGraph(path: string, g: RoadGraph): Promise<number> {
     restTo[i] = r.toWay;
   });
 
-  const parts: [string, ArrayBufferView][] = [
+  const info: Info = { source, restrictions: g.restrictions.length, kinds, names: g.names, stats: g.stats };
+  return writeCache(path, MAGIC, info, [
     ['vertexLat', g.vertexLat], ['vertexLon', g.vertexLon], ['vertexOsmId', g.vertexOsmId],
     ['edgeFrom', g.edgeFrom], ['edgeTo', g.edgeTo], ['edgeLength', g.edgeLength],
     ['edgeTime', g.edgeTime], ['edgeWay', g.edgeWay],
@@ -43,58 +44,14 @@ export async function saveGraph(path: string, g: RoadGraph): Promise<number> {
     ['edgeGeomStart', g.edgeGeomStart], ['edgeGeomCount', g.edgeGeomCount],
     ['geomLat', g.geomLat], ['geomLon', g.geomLon],
     ['restFrom', restFrom], ['restVia', restVia], ['restTo', restTo], ['restKind', restKind],
-  ];
-
-  const sections: Record<string, Section> = {};
-  let off = 0;
-  for (const [name, arr] of parts) {
-    sections[name] = { off, len: arr.byteLength };
-    off += arr.byteLength;
-  }
-
-  const header: Header = {
-    vertices: g.vertexLat.length,
-    edges: g.edgeFrom.length,
-    restrictions: g.restrictions.length,
-    kinds,
-    names: g.names,
-    stats: g.stats,
-    sections,
-  };
-
-  const headerJson = Buffer.from(JSON.stringify(header), 'utf8');
-  const prefix = Buffer.alloc(MAGIC.length + 4);
-  prefix.write(MAGIC, 0, 'ascii');
-  prefix.writeUInt32LE(headerJson.length, MAGIC.length);
-
-  const body = Buffer.alloc(off);
-  for (const [name, arr] of parts) {
-    const s = sections[name];
-    Buffer.from(arr.buffer, arr.byteOffset, arr.byteLength).copy(body, s.off);
-  }
-
-  const out = Buffer.concat([prefix, headerJson, body]);
-  await writeFile(path, out);
-  return out.length;
+  ]);
 }
 
-export async function loadGraph(path: string): Promise<RoadGraph> {
-  const buf = await readFile(path);
-
-  if (buf.subarray(0, MAGIC.length).toString('ascii') !== MAGIC) {
-    throw new Error(`${path} is not a graph cache, or was written by an older version`);
+export async function loadGraph(path: string, source: Source): Promise<RoadGraph> {
+  const { info, read } = await readCache<Info>(path, MAGIC);
+  if (info.source.size !== source.size || info.source.mtimeMs !== source.mtimeMs) {
+    throw new Error(`${path} was built from a different map`);
   }
-
-  const headerLen = buf.readUInt32LE(MAGIC.length);
-  const headerStart = MAGIC.length + 4;
-  const header: Header = JSON.parse(buf.subarray(headerStart, headerStart + headerLen).toString('utf8'));
-  const base = headerStart + headerLen;
-
-  // Copy the bytes to avoid alignment errors.
-  const read = <T>(name: string, Ctor: new (b: ArrayBuffer) => T): T => {
-    const s = header.sections[name];
-    return new Ctor(buf.buffer.slice(buf.byteOffset + base + s.off, buf.byteOffset + base + s.off + s.len));
-  };
 
   const restFrom = read('restFrom', Float64Array);
   const restVia = read('restVia', Float64Array);
@@ -102,12 +59,12 @@ export async function loadGraph(path: string): Promise<RoadGraph> {
   const restKind = read('restKind', Uint8Array);
 
   const restrictions: RawRestriction[] = [];
-  for (let i = 0; i < header.restrictions; i++) {
+  for (let i = 0; i < info.restrictions; i++) {
     restrictions.push({
       fromWay: restFrom[i],
       viaNode: restVia[i],
       toWay: restTo[i],
-      kind: header.kinds[restKind[i]],
+      kind: info.kinds[restKind[i]],
     });
   }
 
@@ -126,36 +83,31 @@ export async function loadGraph(path: string): Promise<RoadGraph> {
     edgeGeomCount: read('edgeGeomCount', Uint32Array),
     geomLat: read('geomLat', Int32Array),
     geomLon: read('geomLon', Int32Array),
-    names: header.names,
+    names: info.names,
     restrictions,
-    stats: header.stats,
+    stats: info.stats,
   };
 }
 
 export async function loadOrBuild(
   pbfPath: string,
-  build: (p: string) => Promise<RoadGraph>,
+  build: (p: string, log?: boolean) => Promise<RoadGraph>,
   log = true,
 ): Promise<RoadGraph> {
   const cachePath = pbfPath.replace(/\.osm\.pbf$/, '') + '.graph';
+  const { size, mtimeMs } = await stat(pbfPath);
+  const source = { size, mtimeMs };
 
   try {
-    const [cacheStat, srcStat] = await Promise.all([stat(cachePath), stat(pbfPath)]);
-    if (cacheStat.mtimeMs >= srcStat.mtimeMs) {
-      const t0 = performance.now();
-      const g = await loadGraph(cachePath);
-      if (log) {
-        process.stderr.write(`  loaded cached graph  ${(performance.now() - t0).toFixed(0)}ms ` +
-                             `(${(cacheStat.size / 1e6).toFixed(0)} MB)\n`);
-      }
-      return g;
-    }
+    const t0 = performance.now();
+    const g = await loadGraph(cachePath, source);
+    if (log) process.stderr.write(`  loaded cached graph  ${(performance.now() - t0).toFixed(0)}ms\n`);
+    return g;
   } catch {
-    // Rebuild if the cache cannot be read.
+    // Rebuild if the cache cannot be used.
   }
 
-  const g = await build(pbfPath);
-  const bytes = await saveGraph(cachePath, g);
-  if (log) process.stderr.write(`  cached graph -> ${cachePath} (${(bytes / 1e6).toFixed(0)} MB)\n`);
+  const g = await build(pbfPath, log);
+  await trySave('graph', cachePath, log, () => saveGraph(cachePath, g, source));
   return g;
 }

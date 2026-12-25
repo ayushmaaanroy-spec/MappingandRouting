@@ -109,6 +109,8 @@ changed routes were 1.42% slower on average and 11.8% at worst.
 `npm test` runs on every push. `test/selftest.ts` writes a small `.osm.pbf` file
 and reads it back. `test/routing.ts` checks a few routes worked out by hand, then
 compares both hierarchies with Dijkstra on randomly generated towns.
+`test/cache.ts` checks that saved files are rebuilt when the map changes or a save
+was cut short.
 
 The `ch` and `chturn` commands do the same comparison on a real map. On Ontario
 the costs were identical for all 287 junction trips and all 292 turn trips that

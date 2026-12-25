@@ -9,7 +9,6 @@ import { loadOrBuild } from './graph/store.ts';
 import { Csr } from './graph/csr.ts';
 import { TurnTable } from './graph/restrictions.ts';
 import { expand } from './graph/expanded.ts';
-import { preprocess } from './route/ch.ts';
 import { loadOrContract } from './route/ch_store.ts';
 import { TurnAwareRouter } from './route/ch_turn.ts';
 import { buildInstructions } from './route/instructions.ts';
@@ -43,9 +42,7 @@ export async function startServer(pbfPath: string, port: number): Promise<void> 
 
   const ex = expand(csr, turns, 'time');
   const base = pbfPath.replace(/\.osm\.pbf$/, '');
-  const ch = await loadOrContract(
-    `${base}.chturn-time`, ex.vertexCount, ex.turnCount, () => preprocess(ex),
-  );
+  const ch = await loadOrContract(`${base}.chturn-time`, ex);
   const router = new TurnAwareRouter(csr, turns, ex, ch, 'time');
 
   const b = csr.bounds();
