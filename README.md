@@ -41,7 +41,8 @@ In the viewer, click once for the start and again for the destination, or type
 
 1. `src/pbf` decodes the file (protobuf, zlib blobs, delta coded nodes).
 2. `src/graph` keeps the roads a car can use, finds the junctions and builds the
-   graph. It also turns OSM turn restrictions into a list of banned turns.
+   graph. It also turns OSM turn restrictions, bollards and locked gates into a
+   list of banned turns.
 3. `src/route/ch.ts` preprocesses the graph with contraction hierarchies.
 4. `src/route/ch_turn.ts` answers queries and `src/route/instructions.ts` turns
    the result into directions.

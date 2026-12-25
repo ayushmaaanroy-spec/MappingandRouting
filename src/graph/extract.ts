@@ -4,7 +4,7 @@ import type { TagView } from '../pbf/primitive.ts';
 import { IdMap } from '../util/idmap.ts';
 import { Vec, u32, i32, f32, f64 } from '../util/vec.ts';
 import { haversine, toFixed } from '../util/geo.ts';
-import { evaluateWay, FORWARD, BACKWARD } from './profile.ts';
+import { blocksCars, evaluateWay, FORWARD, BACKWARD } from './profile.ts';
 
 export interface ExtractStats {
   routableWays: number;
@@ -47,6 +47,7 @@ export interface RoadGraph {
   names: string[];
 
   vertexOsmId: Float64Array;
+  blocked: Uint32Array; // Vertices with a barrier that cars can't pass.
 
   restrictions: RawRestriction[];
 
@@ -64,7 +65,8 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
   const refCount = new IdMap(1 << 20);
 
   const wayId = f64(1 << 16);
-  const waySpeed = f32(1 << 16);
+  const wayForward = f32(1 << 16);
+  const wayBackward = f32(1 << 16);
   const wayDir = new Vec(Uint8Array, 1 << 16);
   const wayRefStart = u32(1 << 16);
   const wayRefCount = u32(1 << 16);
@@ -138,7 +140,8 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
 
         routableWays++;
         wayId.push(id);
-        waySpeed.push(info.speed);
+        wayForward.push(info.forwardSpeed);
+        wayBackward.push(info.backwardSpeed);
         wayDir.push(info.direction);
         wayRefStart.push(wayRefs.length);
         wayRefCount.push(refs.length);
@@ -172,18 +175,23 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
   const nodeLat = new Int32Array(slots);
   const nodeLon = new Int32Array(slots);
   const nodeSeen = new Uint8Array(slots);
+  const barriers: number[] = [];
 
   say('  pass 2/3  reading node coordinates...');
 
   for await (const blob of readBlobs(path)) {
     if (blob.type !== 'OSMData') continue;
     parsePrimitiveBlock(blob.data, {
-      node(id, lat, lon) {
+      node(id, lat, lon, tags) {
         const slot = slotOf.get(id);
         if (slot === -1) return;
         nodeLat[slot] = toFixed(lat);
         nodeLon[slot] = toFixed(lon);
         nodeSeen[slot] = 1;
+        if (blocksCars(tags)) {
+          isJunction.set(slot, 1);
+          barriers.push(slot);
+        }
       },
     });
   }
@@ -270,7 +278,6 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
   for (let w = 0; w < routableWays; w++) {
     const start = wayRefStart.get(w);
     const count = wayRefCount.get(w);
-    const speed = waySpeed.get(w);
     const dir = wayDir.get(w);
     const id = wayId.get(w);
     const nameIdx = wayName.get(w);
@@ -312,8 +319,8 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
           }
           const geomCount = interior.length;
 
-          if (dir & FORWARD) addEdge(a, b, metres, speed, id, nameIdx, flags, geomStart, geomCount);
-          if (dir & BACKWARD) addEdge(b, a, metres, speed, id, nameIdx, flags | GEOM_REVERSED, geomStart, geomCount);
+          if (dir & FORWARD) addEdge(a, b, metres, wayForward.get(w), id, nameIdx, flags, geomStart, geomCount);
+          if (dir & BACKWARD) addEdge(b, a, metres, wayBackward.get(w), id, nameIdx, flags | GEOM_REVERSED, geomStart, geomCount);
         }
         segStartSlot = slot;
         metres = 0;
@@ -335,6 +342,7 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
     vertexLat,
     vertexLon,
     vertexOsmId,
+    blocked: Uint32Array.from(barriers, slot => vertexOf[slot]),
     restrictions,
     edgeFrom: edgeFrom.trim(),
     edgeTo: edgeTo.trim(),

@@ -6,7 +6,8 @@ export const BOTH = FORWARD | BACKWARD;
 
 export interface WayInfo {
   direction: number;
-  speed: number;
+  forwardSpeed: number;
+  backwardSpeed: number;
   roundabout: boolean;
 }
 
@@ -29,9 +30,16 @@ const SPEEDS: Record<string, number> = {
   track: 15,
 };
 
-const BLOCKED_ACCESS = new Set(['no', 'private', 'customers', 'delivery', 'agricultural', 'forestry']);
+const BLOCKED_ACCESS = new Set([
+  'no', 'private', 'customers', 'delivery', 'agricultural', 'forestry',
+  'emergency', 'permit', 'psv', 'bus', 'military', 'official',
+]);
 
-const ALLOWED_ACCESS = new Set(['yes', 'permissive', 'designated', 'destination']);
+// Other barriers, like a plain gate or a toll booth, can be opened.
+const SOLID_BARRIERS = new Set([
+  'bollard', 'block', 'jersey_barrier', 'cycle_barrier', 'motorcycle_barrier', 'log', 'debris',
+  'planter', 'bus_trap', 'sump_buster', 'fence', 'wall', 'guard_rail', 'stile', 'kissing_gate', 'turnstile',
+]);
 
 const ONEWAY_FORWARD = new Set(['yes', 'true', '1']);
 const ONEWAY_BACKWARD = new Set(['-1', 'reverse']);
@@ -53,6 +61,21 @@ export function parseMaxspeed(raw: string | undefined): number | null {
   return match[2] === 'mph' ? n * 1.609344 : n;
 }
 
+// The most specific tag wins, and undefined means there was none. A list like
+// "agricultural;forestry" is only closed if every value in it is.
+function carsAllowed(tags: TagView): boolean | undefined {
+  const rule = tags.get('motorcar') ?? tags.get('motor_vehicle') ?? tags.get('vehicle') ?? tags.get('access');
+  return rule?.split(';').some(value => !BLOCKED_ACCESS.has(value.trim()));
+}
+
+export function blocksCars(node: TagView): boolean {
+  const barrier = node.get('barrier');
+  if (!barrier) return false;
+  const allowed = carsAllowed(node);
+  if (allowed !== undefined) return !allowed;
+  return SOLID_BARRIERS.has(barrier) || node.get('locked') === 'yes';
+}
+
 export function evaluateWay(tags: TagView): WayInfo | null {
   const highway = tags.get('highway');
   if (!highway) return null;
@@ -64,27 +87,25 @@ export function evaluateWay(tags: TagView): WayInfo | null {
 
   if (highway === 'construction' || highway === 'proposed') return null;
 
-  // Vehicle rules take priority over general access.
-  const motorcar = tags.get('motorcar');
-  const motorVehicle = tags.get('motor_vehicle');
-  const access = tags.get('access');
+  const allowed = carsAllowed(tags);
+  if (allowed === false) return null;
+  if (allowed === undefined && tags.get('service') === 'emergency_access') return null;
 
-  const specific = motorcar ?? motorVehicle;
-  if (specific !== undefined) {
-    if (BLOCKED_ACCESS.has(specific)) return null;
-  } else if (access !== undefined && BLOCKED_ACCESS.has(access) && !ALLOWED_ACCESS.has(access)) {
-    return null;
-  }
+  if (tags.get('barrier') === 'gate' && tags.get('access') === undefined && highway === 'track') return null;
 
-  if (tags.get('barrier') === 'gate' && access === undefined && highway === 'track') return null;
-
-  const speed = parseMaxspeed(tags.get('maxspeed')) ?? base;
+  const speed = (key: string) => {
+    const kph = parseMaxspeed(tags.get(key)) ?? parseMaxspeed(tags.get('maxspeed')) ?? base;
+    return Math.max(5, Math.min(kph, 140));
+  };
 
   const junction = tags.get('junction');
   const roundabout = junction === 'roundabout' || junction === 'circular';
 
   let direction = BOTH;
-  const oneway = tags.get('oneway');
+  const oneway = tags.get('oneway:motorcar') ?? tags.get('oneway:motor_vehicle') ?? tags.get('oneway');
+
+  // The direction depends on the time of day, so leave it out.
+  if (oneway === 'reversible') return null;
 
   if (oneway !== undefined) {
     if (ONEWAY_FORWARD.has(oneway)) direction = FORWARD;
@@ -96,7 +117,8 @@ export function evaluateWay(tags: TagView): WayInfo | null {
 
   return {
     direction,
-    speed: Math.max(5, Math.min(speed, 140)),
+    forwardSpeed: speed('maxspeed:forward'),
+    backwardSpeed: speed('maxspeed:backward'),
     roundabout,
   };
 }

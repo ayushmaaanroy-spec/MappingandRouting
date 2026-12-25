@@ -20,6 +20,7 @@ export class Csr {
   lat: Int32Array;
   lon: Int32Array;
   osmId: Float64Array;
+  blocked: Uint32Array;
   names: string[];
 
   vertexCount: number;
@@ -41,6 +42,7 @@ export class Csr {
     this.lat = g.vertexLat;
     this.lon = g.vertexLon;
     this.osmId = g.vertexOsmId;
+    this.blocked = g.blocked;
     this.names = g.names;
 
     const offset = new Uint32Array(v + 1);

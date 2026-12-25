@@ -2,7 +2,7 @@ import { stat } from 'node:fs/promises';
 import type { RoadGraph, RawRestriction, ExtractStats } from './extract.ts';
 import { readCache, trySave, writeCache } from '../util/cache.ts';
 
-const MAGIC = 'ATLASG06';
+const MAGIC = 'ATLASG07';
 
 export interface Source { size: number; mtimeMs: number }
 
@@ -38,6 +38,7 @@ export async function saveGraph(path: string, g: RoadGraph, source: Source): Pro
   const info: Info = { source, restrictions: g.restrictions.length, kinds, names: g.names, stats: g.stats };
   return writeCache(path, MAGIC, info, [
     ['vertexLat', g.vertexLat], ['vertexLon', g.vertexLon], ['vertexOsmId', g.vertexOsmId],
+    ['blocked', g.blocked],
     ['edgeFrom', g.edgeFrom], ['edgeTo', g.edgeTo], ['edgeLength', g.edgeLength],
     ['edgeTime', g.edgeTime], ['edgeWay', g.edgeWay],
     ['edgeName', g.edgeName], ['edgeFlags', g.edgeFlags],
@@ -72,6 +73,7 @@ export async function loadGraph(path: string, source: Source): Promise<RoadGraph
     vertexLat: read('vertexLat', Int32Array),
     vertexLon: read('vertexLon', Int32Array),
     vertexOsmId: read('vertexOsmId', Float64Array),
+    blocked: read('blocked', Uint32Array),
     edgeFrom: read('edgeFrom', Uint32Array),
     edgeTo: read('edgeTo', Uint32Array),
     edgeLength: read('edgeLength', Float32Array),

@@ -91,9 +91,21 @@ export class TurnTable {
       applied++;
     }
 
+    // Cars can drive up to a barrier from either side, but only turn back there.
+    const blocked = new Set(csr.blocked);
+    for (const at of blocked) {
+      for (let i = inOffset[at]; i < inOffset[at + 1]; i++) {
+        for (let outE = csr.offset[at]; outE < csr.offset[at + 1]; outE++) {
+          if (!isUTurn(csr, inEdge[i], outE)) ban(inEdge[i], outE);
+        }
+      }
+    }
+
     if (banUTurns) {
       for (let inE = 0; inE < e; inE++) {
         const head = csr.target[inE];
+        if (blocked.has(head)) continue;
+
         const back: number[] = [];
         for (let outE = csr.offset[head]; outE < csr.offset[head + 1]; outE++) {
           if (isUTurn(csr, inE, outE)) back.push(outE);
