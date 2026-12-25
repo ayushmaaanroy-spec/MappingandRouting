@@ -1,13 +1,13 @@
 import { createServer } from 'node:http';
-import type { IncomingMessage, ServerResponse } from 'node:http';
-import { readFile, writeFile } from 'node:fs/promises';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 import { buildGraph } from './graph/extract.ts';
 import { loadOrBuild } from './graph/store.ts';
 import { Csr } from './graph/csr.ts';
-import { TurnTable } from './graph/restrictions.ts';
+import { TurnTable, isUTurn } from './graph/restrictions.ts';
 import { expand } from './graph/expanded.ts';
 import { loadOrContract } from './route/ch_store.ts';
 import { TurnAwareRouter } from './route/ch_turn.ts';
@@ -17,6 +17,10 @@ import { parseLatLon, toFixed, toDeg } from './util/geo.ts';
 const HERE = dirname(fileURLToPath(import.meta.url));
 
 const MAX_SEGMENTS = 90_000;
+
+// A road can cross the window without having a junction in it, so roads that
+// start this far outside are checked too.
+const MARGIN = toFixed(0.05);
 
 function speedFloorFor(spanLon: number): number {
   if (spanLon > 6) return 95;
@@ -28,9 +32,40 @@ function speedFloorFor(spanLon: number): number {
   return 0;
 }
 
-export interface ServerContext {
-  csr: Csr;
-  router: TurnAwareRouter;
+interface Box { minLat: number; minLon: number; maxLat: number; maxLon: number }
+
+function boxOf(shape: number[]): Box {
+  const box = { minLat: Infinity, minLon: Infinity, maxLat: -Infinity, maxLon: -Infinity };
+  for (let i = 0; i < shape.length; i += 2) {
+    box.minLat = Math.min(box.minLat, shape[i]);
+    box.maxLat = Math.max(box.maxLat, shape[i]);
+    box.minLon = Math.min(box.minLon, shape[i + 1]);
+    box.maxLon = Math.max(box.maxLon, shape[i + 1]);
+  }
+  return box;
+}
+
+// A two way road has an edge for each direction. This gives the same one for both.
+function eitherWay(csr: Csr, e: number): number {
+  const end = csr.target[e];
+  for (let back = csr.offset[end]; back < csr.offset[end + 1]; back++) {
+    if (isUTurn(csr, e, back)) return Math.min(e, back);
+  }
+  return e;
+}
+
+// Roads that could cross a window from beyond the margin.
+function longRoads(csr: Csr): number[] {
+  const long: number[] = [];
+  const shape: number[] = [];
+  for (let e = 0; e < csr.edgeCount; e++) {
+    if (csr.length[e] < 1000) continue; // The margin is more than 1 km up to 78 degrees north.
+    shape.length = 0;
+    csr.edgeShape(e, shape);
+    const box = boxOf(shape);
+    if (box.maxLat - box.minLat > MARGIN || box.maxLon - box.minLon > MARGIN) long.push(e);
+  }
+  return long;
 }
 
 export async function startServer(pbfPath: string, port: number): Promise<void> {
@@ -45,6 +80,15 @@ export async function startServer(pbfPath: string, port: number): Promise<void> 
   const ch = await loadOrContract(`${base}.chturn-time`, ex);
   const router = new TurnAwareRouter(csr, turns, ex, ch, 'time');
 
+  // Only this computer can connect. The link has the exact address, because another
+  // program can be on the same port under the name localhost.
+  viewer(csr, router).listen(port, '127.0.0.1', () => {
+    console.log(`\n  http://127.0.0.1:${port}\n`);
+  });
+}
+
+export function viewer(csr: Csr, router: TurnAwareRouter): Server {
+  const long = longRoads(csr);
   const b = csr.bounds();
   const meta = {
     minLat: toDeg(b.minLat), minLon: toDeg(b.minLon),
@@ -54,22 +98,18 @@ export async function startServer(pbfPath: string, port: number): Promise<void> 
 
   const htmlPath = join(HERE, '..', 'web', 'index.html');
 
-  const server = createServer((req, res) => {
-    handle(req, res, csr, router, meta, htmlPath).catch((err: unknown) => {
+  return createServer((req, res) => {
+    handle(req, res, csr, long, router, meta, htmlPath).catch((err: unknown) => {
       console.error(err);
       if (!res.headersSent) res.writeHead(500, { 'content-type': 'text/plain' });
       res.end('internal error');
     });
   });
-
-  server.listen(port, () => {
-    console.log(`\n  http://localhost:${port}\n`);
-  });
 }
 
 async function handle(
   req: IncomingMessage, res: ServerResponse,
-  csr: Csr, router: TurnAwareRouter,
+  csr: Csr, long: number[], router: TurnAwareRouter,
   meta: object, htmlPath: string,
 ): Promise<void> {
   const url = new URL(req.url ?? '/', 'http://localhost');
@@ -91,7 +131,7 @@ async function handle(
 
   if (url.pathname === '/api/roads') {
     res.writeHead(200, { 'content-type': 'application/octet-stream' });
-    res.end(roads(csr, url));
+    res.end(roads(csr, long, url));
     return;
   }
 
@@ -101,23 +141,17 @@ async function handle(
     return;
   }
 
-  if (url.pathname === '/api/snapshot' && req.method === 'POST') {
-    const chunks: Buffer[] = [];
-    for await (const c of req) chunks.push(c as Buffer);
-    const png = Buffer.from(Buffer.concat(chunks).toString('utf8'), 'base64');
-    const out = join(HERE, '..', 'web', 'snapshot.png');
-    await writeFile(out, png);
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, bytes: png.length, path: out }));
-    return;
-  }
-
   res.writeHead(404, { 'content-type': 'text/plain' });
   res.end('not found');
 }
 
+// Length and time are 32 bit floats, so 80 km/h can come out as 79.99999.
+function speedOf(csr: Csr, e: number): number {
+  return csr.time[e] > 0 ? Math.round(csr.length[e] / csr.time[e] * 36) / 10 : 0;
+}
+
 // Send the segment count, then coordinates, then road classes.
-function roads(csr: Csr, url: URL): Buffer {
+function roads(csr: Csr, long: number[], url: URL): Buffer {
   const p = (k: string, d: number) => {
     const v = Number(url.searchParams.get(k));
     return Number.isFinite(v) ? v : d;
@@ -130,42 +164,52 @@ function roads(csr: Csr, url: URL): Buffer {
 
   const floor = speedFloorFor(toDeg(maxLon) - toDeg(minLon));
 
-  const coords: number[] = [];
-  const classes: number[] = [];
+  const found: number[] = [];
+  const seen = new Set<number>();
   const shape: number[] = [];
   let count = 0;
-  let truncated = false;
 
-  csr.forEachVertexInBox(minLat, minLon, maxLat, maxLon, (v) => {
-    if (truncated) return;
-    for (let e = csr.offset[v]; e < csr.offset[v + 1]; e++) {
-      if (csr.target[e] < v) continue;
+  const look = (e: number) => {
+    if (speedOf(csr, e) < floor) return;
+    const road = eitherWay(csr, e);
+    if (seen.has(road)) return;
 
-      const metres = csr.length[e];
-      const seconds = csr.time[e];
-      const kph = seconds > 0 ? (metres / seconds) * 3.6 : 0;
-      if (kph < floor) continue;
+    shape.length = 0;
+    csr.edgeShape(e, shape);
+    const box = boxOf(shape);
+    if (box.maxLat < minLat || box.minLat > maxLat || box.maxLon < minLon || box.minLon > maxLon) return;
 
-      shape.length = 0;
-      csr.edgeShape(e, shape);
+    seen.add(road);
+    found.push(e);
+    count += csr.geomCount[e] + 1;
+  };
 
-      for (let i = 0; i + 3 < shape.length; i += 2) {
-        if (count >= MAX_SEGMENTS) { truncated = true; return; }
-        coords.push(
-          toDeg(shape[i]), toDeg(shape[i + 1]),
-          toDeg(shape[i + 2]), toDeg(shape[i + 3]),
-        );
-        classes.push(classify(kph));
-        count++;
-      }
-    }
+  long.forEach(look);
+  csr.forEachVertexInBox(minLat - MARGIN, minLon - MARGIN, maxLat + MARGIN, maxLon + MARGIN, (v) => {
+    for (let e = csr.offset[v]; e < csr.offset[v + 1]; e++) look(e);
   });
+
+  if (count > MAX_SEGMENTS) {
+    // Leave out the slowest roads. Shuffle the ones with the same speed, so the
+    // gaps are spread over the window instead of leaving one side empty.
+    const shuffled = (e: number) => Math.imul(e, 0x9e3779b1) >>> 0;
+    found.sort((a, b) => speedOf(csr, b) - speedOf(csr, a) || shuffled(a) - shuffled(b));
+    while (count > MAX_SEGMENTS) count -= csr.geomCount[found.pop()!] + 1;
+  }
 
   const out = Buffer.alloc(4 + count * 16 + count);
   out.writeUInt32LE(count, 0);
-  const f = new Float32Array(out.buffer, out.byteOffset + 4, count * 4);
-  for (let i = 0; i < count * 4; i++) f[i] = coords[i];
-  for (let i = 0; i < count; i++) out[4 + count * 16 + i] = classes[i];
+  const coords = new Float32Array(out.buffer, out.byteOffset + 4, count * 4);
+  let at = 0;
+  for (const e of found) {
+    shape.length = 0;
+    csr.edgeShape(e, shape);
+    for (let i = 0; i + 3 < shape.length; i += 2) {
+      for (let k = 0; k < 4; k++) coords[at * 4 + k] = toDeg(shape[i + k]);
+      out[4 + count * 16 + at] = classify(speedOf(csr, e));
+      at++;
+    }
+  }
   return out;
 }
 
@@ -178,7 +222,7 @@ function classify(kph: number): number {
   return 5;
 }
 
-export function route(csr: Csr, router: TurnAwareRouter, url: URL): object {
+function route(csr: Csr, router: TurnAwareRouter, url: URL): object {
   const from = parseLatLon(url.searchParams.get('from') ?? '');
   const to = parseLatLon(url.searchParams.get('to') ?? '');
   if (!from || !to) return { ok: false, error: 'expected from=lat,lon and to=lat,lon' };
