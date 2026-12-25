@@ -194,6 +194,28 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
   say(`\r  pass 2/3  ${slots.toLocaleString()} coordinates loaded` +
       (missingNodes ? `, ${missingNodes.toLocaleString()} missing (clipped at extract boundary)\n` : '\n'));
 
+  const slotAt = (i: number) => slotOf.get(wayRefs.get(i));
+
+  for (let w = 0; w < routableWays; w++) {
+    const first = wayRefStart.get(w);
+    const last = first + wayRefCount.get(w) - 1;
+
+    // End the road where the map was cut off.
+    for (let i = first; i <= last; i++) {
+      if (nodeSeen[slotAt(i)]) continue;
+      if (i > first) isJunction.set(slotAt(i - 1), 1);
+      if (i < last) isJunction.set(slotAt(i + 1), 1);
+    }
+
+    // Split loops that start and end at the same junction, since an edge needs two.
+    let from = first;
+    for (let i = first + 1; i <= last; i++) {
+      if (!isJunction.get(slotAt(i))) continue;
+      if (slotAt(i) === slotAt(from) && i - from > 1) isJunction.set(slotAt((from + i) >> 1), 1);
+      from = i;
+    }
+  }
+
   const vertexOf = new Int32Array(slots).fill(-1);
   let vertexCount = 0;
   for (let i = 0; i < slots; i++) {

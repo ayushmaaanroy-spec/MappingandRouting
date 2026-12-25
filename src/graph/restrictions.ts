@@ -14,6 +14,12 @@ export interface RestrictionStats {
   uTurnsBanned: number;
 }
 
+// The two halves of a loop join the same junctions, so compare the shape as well.
+export function isUTurn(csr: Csr, inE: number, outE: number): boolean {
+  return csr.target[outE] === csr.source[inE] && csr.way[outE] === csr.way[inE] &&
+         csr.geomStart[outE] === csr.geomStart[inE] && csr.geomCount[outE] === csr.geomCount[inE];
+}
+
 export class TurnTable {
   private banned: IdMap;
   inOffset: Uint32Array;
@@ -41,7 +47,6 @@ export class TurnTable {
     const vertexOf = new IdMap(Math.max(1024, v * 2));
     for (let i = 0; i < v; i++) vertexOf.set(csr.osmId[i], i);
 
-    const sourceOf = csr.source;
     const banned = new IdMap(1 << 16);
     let applied = 0;
     let unresolved = 0;
@@ -89,17 +94,14 @@ export class TurnTable {
     if (banUTurns) {
       for (let inE = 0; inE < e; inE++) {
         const head = csr.target[inE];
-        const tail = sourceOf[inE];
-        const outStart = csr.offset[head];
-        const outEnd = csr.offset[head + 1];
-        if (outEnd - outStart <= 1) continue; // Allow U-turns at dead ends.
-
-        for (let outE = outStart; outE < outEnd; outE++) {
-          if (csr.target[outE] === tail && csr.way[outE] === csr.way[inE]) {
-            ban(inE, outE);
-            uTurnsBanned++;
-          }
+        const back: number[] = [];
+        for (let outE = csr.offset[head]; outE < csr.offset[head + 1]; outE++) {
+          if (isUTurn(csr, inE, outE)) back.push(outE);
         }
+        if (back.length === csr.offset[head + 1] - csr.offset[head]) continue; // Allow U-turns at dead ends.
+
+        for (const outE of back) ban(inE, outE);
+        uTurnsBanned += back.length;
       }
     }
 

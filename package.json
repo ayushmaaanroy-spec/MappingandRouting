@@ -8,7 +8,7 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "test": "node test/selftest.ts && node test/routing.ts && node test/cache.ts",
+    "test": "node test/selftest.ts && node test/roads.ts && node test/routing.ts && node test/cache.ts",
     "scan": "node src/cli.ts scan",
     "serve": "node --max-old-space-size=14336 src/cli.ts serve"
   }

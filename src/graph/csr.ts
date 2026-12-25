@@ -100,6 +100,13 @@ export class Csr {
       if (lo > maxLon) maxLon = lo;
     }
 
+    // A road with a single node left at the edge of the map has a junction but no edges.
+    const hasRoad = new Uint8Array(n);
+    for (let e = 0; e < this.edgeCount; e++) {
+      hasRoad[this.source[e]] = 1;
+      hasRoad[this.target[e]] = 1;
+    }
+
     const targetCells = Math.max(1, Math.ceil(n / 4));
     const spanLat = Math.max(1, maxLat - minLat);
     const spanLon = Math.max(1, maxLon - minLon);
@@ -116,6 +123,7 @@ export class Csr {
     const cellOf = new Uint32Array(n);
 
     for (let i = 0; i < n; i++) {
+      if (!hasRoad[i]) continue;
       const r = Math.floor((this.lat[i] - minLat) / step);
       const c = Math.floor((this.lon[i] - minLon) / step);
       const idx = r * this.gridCols + c;
@@ -125,8 +133,8 @@ export class Csr {
     for (let i = 0; i < cells; i++) start[i + 1] += start[i];
 
     const cursor = start.slice(0, cells);
-    const items = new Uint32Array(n);
-    for (let i = 0; i < n; i++) items[cursor[cellOf[i]]++] = i;
+    const items = new Uint32Array(start[cells]);
+    for (let i = 0; i < n; i++) if (hasRoad[i]) items[cursor[cellOf[i]]++] = i;
 
     this.cellStart = start;
     this.cellItems = items;

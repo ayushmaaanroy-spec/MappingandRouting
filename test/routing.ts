@@ -1,56 +1,12 @@
-import { writeFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { buildGraph } from '../src/graph/extract.ts';
-import { Csr } from '../src/graph/csr.ts';
-import { TurnTable } from '../src/graph/restrictions.ts';
-import { expand } from '../src/graph/expanded.ts';
-import { preprocess, ChQuery, roadSearchGraph } from '../src/route/ch.ts';
-import { TurnAwareRouter } from '../src/route/ch_turn.ts';
+import type { Csr } from '../src/graph/csr.ts';
+import type { TurnTable } from '../src/graph/restrictions.ts';
 import { dijkstra } from '../src/route/dijkstra.ts';
 import { edgeDijkstra } from '../src/route/edge_dijkstra.ts';
 import { mulberry32 } from '../src/route/validate.ts';
-import { encodeOsm } from './osm_writer.ts';
+import { load, restriction, stops } from './small_map.ts';
+import type { Router } from './small_map.ts';
 import type { OsmData, OsmNode, OsmRelation, OsmWay } from './osm_writer.ts';
 import { check, finish } from './check.ts';
-
-interface Router {
-  csr: Csr;
-  turns: TurnTable;
-  road: ChQuery;
-  turn: TurnAwareRouter;
-}
-
-async function load(data: OsmData): Promise<Router> {
-  const path = join(tmpdir(), `routing-${process.pid}.osm.pbf`);
-  await writeFile(path, encodeOsm(data));
-  try {
-    const g = await buildGraph(path, false);
-    const csr = new Csr(g);
-    const turns = new TurnTable(csr, g.restrictions);
-    const expanded = expand(csr, turns);
-    return {
-      csr,
-      turns,
-      road: new ChQuery(preprocess(roadSearchGraph(csr), { log: false })),
-      turn: new TurnAwareRouter(csr, turns, expanded, preprocess(expanded, { log: false })),
-    };
-  } finally {
-    await rm(path, { force: true });
-  }
-}
-
-function restriction(id: number, kind: string, from: number, via: number, to: number): OsmRelation {
-  return {
-    id,
-    tags: { type: 'restriction', restriction: kind },
-    members: [
-      { type: 'way', ref: from, role: 'from' },
-      { type: 'node', ref: via, role: 'via' },
-      { type: 'way', ref: to, role: 'to' },
-    ],
-  };
-}
 
 const MAIN_WEST = 101;
 const MAIN_EAST = 102;
@@ -83,11 +39,6 @@ function corner(relations: OsmRelation[], sideTags: Record<string, string> = {})
     ],
     relations,
   };
-}
-
-function stops(csr: Csr, source: number, edges: ArrayLike<number> | undefined): number[] | null {
-  if (!edges) return null;
-  return [csr.osmId[source], ...Array.from(edges, e => csr.osmId[csr.target[e]])];
 }
 
 async function worked(): Promise<void> {
