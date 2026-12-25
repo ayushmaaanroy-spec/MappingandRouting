@@ -2,201 +2,125 @@
 
 [![tests](https://github.com/ayushmaaanroy-spec/MappingandRouting/actions/workflows/tests.yml/badge.svg)](https://github.com/ayushmaaanroy-spec/MappingandRouting/actions/workflows/tests.yml)
 
-A routing engine built from scratch on raw OpenStreetMap data.
+A routing engine for OpenStreetMap data. It reads a raw `.osm.pbf` file, builds
+a road graph and gives turn by turn directions. The biggest map it has been run
+on is Ontario, where a query takes about a millisecond.
 
-No map libraries. No tile providers. No existing routing engine. No npm
-dependencies at all. Node 24 strips TypeScript on its own, so there is no build
-step either. Every file here runs directly.
+It's written in TypeScript with no npm packages. Node 24 runs the files directly,
+so there is no build step.
 
-Scope is province level (Ontario), and the goal is routing and directions.
+![Route from Windsor to Toronto](web/ontario-route.png)
 
----
+## Running it
 
-## Why this is harder than it looks
+Download an extract from [Geofabrik](https://download.geofabrik.de/) into `data/`.
+Prince Edward Island is a good one to start with because it's only 11 MB. The
+commands below assume it's saved as `data/pei.osm.pbf`.
 
-Routing seems like a solved textbook problem until you meet real data. Dijkstra
-over a province is about 5 million edges. A naive version answers Toronto to
-Windsor in seconds. Google answers in single digit milliseconds. Closing that
-gap is basically the whole project.
-
-The road network also is not a graph when you get it. OSM gives you ways, which
-are polylines with tags. They cross each other without connecting, they encode
-one way streets in a tag with about eight legal spellings, and "no left turn
-here" is a relation pointing at three separate objects. Turning that into a
-graph where an edge means "you are allowed to drive this" is most of the work.
-
-## Pipeline
-
-```
-  ontario-latest.osm.pbf
-          |
-          |  [1] decode          hand written protobuf reader
-          v
-  nodes / ways / relations
-          |
-          |  [2] extract         apply the profile, find real intersections
-          v
-  routing graph  (CSR adjacency, typed arrays)
-          |
-          |  [3] contract        contraction hierarchies
-          v
-  contracted graph  (+ shortcuts)
-          |
-          |  [4] query           bidirectional search, about a millisecond
-          v
-  path -> turn by turn directions
+```bash
+npm test
+node src/cli.ts scan   data/pei.osm.pbf       # what is in the file
+node src/cli.ts build  data/pei.osm.pbf       # build the graph and cache it
+node src/cli.ts ch     data/pei.osm.pbf       # contract the junction graph, check against Dijkstra
+node src/cli.ts chturn data/pei.osm.pbf       # same for the turn graph
+node src/cli.ts serve  data/pei.osm.pbf       # map viewer on port 8787
 ```
 
-## Layout
+Ontario needs more memory:
 
-```
-src/pbf/reader.ts          protobuf wire format: varints, zigzag, packed fields
-src/pbf/blob.ts            .osm.pbf framing and decompression
-src/pbf/primitive.ts       string tables, delta decoded dense nodes, ways
-src/graph/profile.ts       what a car can drive, and how fast
-src/graph/extract.ts       ways -> graph, three streaming passes
-src/graph/csr.ts           CSR adjacency + grid index for nearest vertex
-src/graph/restrictions.ts  OSM relations -> banned turn pairs
-src/graph/expanded.ts      road graph -> turn graph
-src/graph/store.ts         binary graph cache
-src/route/dijkstra.ts      the slow, obviously correct baseline
-src/route/edge_dijkstra.ts turn aware search
-src/route/ch.ts            contraction hierarchies
-src/route/ch_turn.ts       turn aware queries
-src/route/ch_store.ts      hierarchy cache
-src/route/instructions.ts  edges -> directions
-src/route/validate.ts      random query comparison against the baseline
-src/server.ts              HTTP server for the viewer
-web/index.html             the viewer, one file
-test/selftest.ts           builds a synthetic .osm.pbf and round trips it
+```bash
+node --max-old-space-size=14336 src/cli.ts build data/ontario-latest.osm.pbf
+node --max-old-space-size=14336 src/cli.ts route data/ontario-latest.osm.pbf "42.3149,-83.0364" "43.6534,-79.3841"
+node --max-old-space-size=14336 src/cli.ts bench data/ontario-latest.osm.pbf 300 1 6
 ```
 
-## Results on Ontario
+In the viewer, click once for the start and again for the destination, or type
+`lat, lon` into the boxes.
 
-`ontario-latest.osm.pbf`, 969 MB, from Geofabrik.
+## How it works
+
+1. `src/pbf` decodes the file (protobuf, zlib blobs, delta coded nodes).
+2. `src/graph` keeps the roads a car can use, finds the junctions and builds the
+   graph. It also turns OSM turn restrictions into a list of banned turns.
+3. `src/route/ch.ts` preprocesses the graph with contraction hierarchies.
+4. `src/route/ch_turn.ts` answers queries and `src/route/instructions.ts` turns
+   the result into directions.
+
+`src/server.ts` and `web/index.html` are the viewer.
+
+### Turn restrictions
+
+A contraction hierarchy built on junctions can create shortcuts that go through
+an illegal turn, since a junction doesn't know which road you came in on. To get
+around that, the router uses a second graph where each vertex is a road segment
+and each edge is a legal turn. Banned turns are left out of that graph, so the
+contraction code didn't have to change.
+
+### Reading the file
+
+Ontario has about 133 million nodes, so creating an object for each one is slow.
+The decoder reads straight from the byte array and reuses the same tag object.
+IDs are plain numbers instead of BigInt. The largest OSM node ID is around
+1.3e10, which fits in a double.
+
+### Query speed
+
+The first version of the contraction hierarchy was only 6x faster than Dijkstra
+on PEI, even though it visited 236x fewer vertices. It was allocating and
+clearing its arrays on every query. Now the arrays are reused and each search
+marks its entries with a new ID. The same test on PEI is now 23x faster than
+Dijkstra. The gap is much bigger on Ontario.
+
+## Ontario results
+
+The extract was 969 MB.
 
 | | |
 |---|---|
 | routable ways | 1,014,010 |
 | junctions | 1,336,413 |
 | directed edges | 3,186,066 |
-| network length | 315,385 km |
+| road length | 315,385 km |
 | graph memory | 98 MB |
 | build time | 91 s |
 
-Windsor City Hall to Toronto City Hall comes out at **369.0 km, 3h 43m**,
-against Google's roughly 370 km and 3h 40m. The route runs down the 401 through
-Tilbury, London, Woodstock and Oakville.
+Averages over random trips:
 
-### Turn restrictions
-
-Ontario has 13,293 usable turn restrictions and 12,706 of them resolve onto
-graph edges. With banned U turns that comes to 2.75M forbidden
-(in edge, out edge) pairs.
-
-Across 300 random routes of 1 to 6 km, enforcing them changes **15.6%** of
-routes, by 1.42% on average and 11.8% at worst.
-
-### Contraction hierarchies
-
-Two hierarchies get built. One over the junction graph, one over the turn graph.
-
-| | Dijkstra | CH |
+| | Dijkstra | contraction hierarchy |
 |---|---|---|
-| junction graph, vertices settled | 638,259 | **633** |
-| junction graph, query time | 327.8 ms | **1.00 ms** |
-| turn graph, vertices settled | 193,205 | **707** |
-| turn graph, query time | 121.4 ms | **1.20 ms** |
+| junction graph, vertices visited | 638,259 | 633 |
+| junction graph, time | 327.8 ms | 1.00 ms |
+| turn graph, vertices visited | 193,205 | 707 |
+| turn graph, time | 121.4 ms | 1.20 ms |
 
-Both are exact. Every sampled query matched the Dijkstra baseline to the bit.
-That check lives in `src/route/validate.ts` and runs on every change, because a
-fast wrong answer is worth nothing.
+The two graphs were tested on different trips (20 to 600 km for junctions, 2 to
+30 km for turns), so their times can't be compared with each other. Preprocessing takes 61 s for the junction
+graph and 513 s for the turn graph. Both are cached in `data/`.
 
-Preprocessing costs 61 s for the junction graph and 513 s for the turn graph.
-The turn graph is denser, so it generates far more shortcuts: +169.7% against
-+66.8%. Both get cached to disk.
+Windsor City Hall to Toronto City Hall is 369.0 km and 3h 43m. Google gives
+roughly 370 km and 3h 40m.
 
-## Design notes
+Of the 13,293 usable turn restrictions in the file, 12,706 match roads in the
+graph. On 300 random trips of 1 to 6 km they changed 15.6% of the routes. The
+changed routes were 1.42% slower on average and 11.8% at worst.
 
-**Decoding protobuf by hand.** Generated protobuf code allocates an object per
-message. A province has around 40 million nodes, so that is 40 million
-allocations for the GC to walk. Reading the wire format straight off a
-`Uint8Array` means the hot path allocates nothing. `TagView` is a single reused
-instance that indexes into the current block's string table.
+## Tests
 
-**Numbers instead of BigInt.** OSM ids are int64 on paper, but the largest node
-id in existence is about 1.3e10, well under `Number.MAX_SAFE_INTEGER` (9.0e15).
-Doubles are much faster than BigInt and work with typed arrays.
+`npm test` runs on every push. `test/selftest.ts` writes a small `.osm.pbf` file
+and reads it back. `test/routing.ts` checks a few routes worked out by hand, then
+compares both hierarchies with Dijkstra on randomly generated towns.
 
-**Turn restrictions change the graph, not the algorithm.** A hierarchy built
-over the junction graph can create shortcuts through illegal turns, because
-contraction removes vertices and a vertex does not remember how you arrived. So
-instead of teaching contraction about restrictions, contract the edge expanded
-graph, where vertices are directed edges and edges are legal turns. An illegal
-turn is simply one that does not exist. `preprocess` needed no changes for
-this. It takes a `SearchGraph` of `{vertexCount, offset, target, weight}`, so
-the same code contracts either graph.
+The `ch` and `chturn` commands do the same comparison on a real map. On Ontario
+the costs were identical for all 287 junction trips and all 292 turn trips that
+had a route.
 
-**Keeping query scratch alive.** The first working CH measured only 6x faster
-despite settling 236x fewer vertices. The search was fine. Each query was
-allocating and zeroing six N sized arrays. `ChQuery` now keeps its buffers and
-uses a stamp counter, so clearing is free. That alone took it from 6x to 327x.
+## Known gaps
 
-## Running
+- There is no address search, only coordinates.
+- 1,230 turn restrictions are skipped because they go through a whole road
+  instead of a single junction.
+- Directions don't include lanes or exit numbers.
+- The viewer guesses road type from speed, so the map looks patchy when zoomed
+  out to the whole province.
 
-```bash
-node test/selftest.ts                                    # decoder round trip
-node src/cli.ts scan   data/ontario-latest.osm.pbf       # what is in the file
-node src/cli.ts build  data/ontario-latest.osm.pbf       # build and cache
-node src/cli.ts route  data/ontario-latest.osm.pbf "42.3149,-83.0364" "43.6534,-79.3841"
-node src/cli.ts bench  data/ontario-latest.osm.pbf 300 1 6
-node src/cli.ts ch     data/ontario-latest.osm.pbf       # junction graph CH
-node src/cli.ts chturn data/ontario-latest.osm.pbf       # turn aware CH
-node src/cli.ts serve  data/ontario-latest.osm.pbf       # viewer on :8787
-```
-
-Province sized runs need a bigger heap, so prefix with
-`node --max-old-space-size=14336`.
-
-Extracts go in `data/`. Everything under it is gitignored, including the
-`.graph`, `.ch-time` and `.chturn-time` caches, which all rebuild from the
-`.osm.pbf`.
-
-## The viewer
-
-```bash
-node --max-old-space-size=14336 src/cli.ts serve data/ontario-latest.osm.pbf
-```
-
-Click once for a start, again for a destination. Or type coordinates as
-`lat, lon` into the two boxes and hit Enter. Drag to pan, scroll to zoom.
-
-The page is one HTML file with hand written Web Mercator, a canvas renderer, and
-binary road geometry fetched per viewport. Roads go over the wire as packed
-`Float32Array`s because a downtown Toronto viewport is around 45,000 segments,
-and as JSON that is megabytes of ASCII to parse on every pan.
-
-Edges store their shape points. Routing only needs junctions, but drawn that way
-every curve turns into a corner cutting straight line, so the graph keeps the
-interior points once per physical road and the reverse direction points at the
-same range.
-
-The basemap is deliberately rough. There is no highway class stored per edge, so
-roads get filtered and coloured by derived speed (length / time). That works up
-close and looks fragmented zoomed out to a whole province. Rendering here is a
-way to see routes, not a goal in itself.
-
-## Not done
-
-- **No search or geocoding.** You cannot type a place name, only coordinates.
-- **1,230 via way turn restrictions are ignored.** They span an intermediate way
-  instead of a single junction, so they need path matching, not a lookup.
-- **No lane guidance or exit numbers** in the directions.
-- The province zoom basemap needs highway class per edge to look right.
-
-None of these are correctness bugs in the router.
-
-## Data
-
-Extracts come from [Geofabrik](https://download.geofabrik.de/) and are ODbL
-licensed. They are not in this repo.
+Map data is from OpenStreetMap contributors under the ODbL.
