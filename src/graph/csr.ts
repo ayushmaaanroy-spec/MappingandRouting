@@ -1,5 +1,10 @@
 import type { RoadGraph } from './extract.ts';
-import { haversine } from '../util/geo.ts';
+import { haversine, toFixed } from '../util/geo.ts';
+import type { LatLon } from '../util/geo.ts';
+
+const MAX_SNAP = 50_000; // metres
+
+export interface Snap { vertex: number; metres: number }
 
 export class Csr {
   // Edges for v start at offset[v] and stop before offset[v + 1].
@@ -142,44 +147,59 @@ export class Csr {
     this.cellItems = items;
   }
 
-  // Check one extra ring for closer junctions.
   nearest(lat: number, lon: number): number {
     if (this.vertexCount === 0) return -1;
 
-    const r0 = Math.floor((lat - this.gridMinLat) / this.gridStep);
-    const c0 = Math.floor((lon - this.gridMinLon) / this.gridStep);
+    // Look again from the other side of the world, in case the map crosses the
+    // 180 degree line.
+    const best = this.search(lat, lon, { vertex: -1, metres: Infinity });
+    return this.search(lat, lon > 0 ? lon - toFixed(360) : lon + toFixed(360), best).vertex;
+  }
 
-    let best = -1;
-    let bestDist = Infinity;
-    let foundAtRing = -1;
+  // Search in growing rings around the point, starting from the closest cell if
+  // the point is outside the grid.
+  private search(lat: number, lon: number, best: Snap): Snap {
+    const { minLat, maxLat } = this.bounds();
+    const cell = (value: number, min: number, count: number) =>
+      Math.max(0, Math.min(count - 1, Math.floor((value - min) / this.gridStep)));
+    const r0 = cell(lat, this.gridMinLat, this.gridRows);
+    const c0 = cell(lon, this.gridMinLon, this.gridCols);
+
+    // Cells are narrowest at the latitude furthest from the equator.
+    const narrow = Math.min(toFixed(90), Math.max(Math.abs(lat), Math.abs(minLat), Math.abs(maxLat)));
 
     const maxRing = Math.max(this.gridRows, this.gridCols);
 
     for (let ring = 0; ring <= maxRing; ring++) {
-      if (foundAtRing >= 0 && ring > foundAtRing + 1) break;
+      // Nothing in this ring or later ones can be closer than this.
+      const gap = Math.max(0, ring - 1) * this.gridStep;
+      if (haversine(narrow, 0, narrow, gap) > best.metres) break;
 
       const rLo = r0 - ring, rHi = r0 + ring;
-      const cLo = c0 - ring, cHi = c0 + ring;
-
-      for (let r = rLo; r <= rHi; r++) {
-        if (r < 0 || r >= this.gridRows) continue;
-        for (let c = cLo; c <= cHi; c++) {
+      for (let r = Math.max(0, rLo); r <= Math.min(this.gridRows - 1, rHi); r++) {
+        const across = r === rLo || r === rHi ? 1 : 2 * ring;
+        for (let c = c0 - ring; c <= c0 + ring; c += across) {
           if (c < 0 || c >= this.gridCols) continue;
-          if (ring > 0 && r !== rLo && r !== rHi && c !== cLo && c !== cHi) continue;
 
           const cell = r * this.gridCols + c;
           for (let k = this.cellStart[cell]; k < this.cellStart[cell + 1]; k++) {
             const v = this.cellItems[k];
             const d = haversine(lat, lon, this.lat[v], this.lon[v]);
-            if (d < bestDist) { bestDist = d; best = v; }
+            if (d < best.metres) best = { vertex: v, metres: d };
           }
         }
       }
-
-      if (best !== -1 && foundAtRing === -1) foundAtRing = ring;
     }
 
     return best;
+  }
+
+  // Nearest junction to a point in degrees, or null if the point isn't on this map.
+  snap([lat, lon]: LatLon): Snap | null {
+    const vertex = this.nearest(toFixed(lat), toFixed(lon));
+    if (vertex === -1) return null;
+    const metres = haversine(toFixed(lat), toFixed(lon), this.lat[vertex], this.lon[vertex]);
+    return metres <= MAX_SNAP ? { vertex, metres } : null;
   }
 
   edgeShape(edge: number, out: number[]): void {

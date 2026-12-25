@@ -35,3 +35,18 @@ export function bearing(latA: number, lonA: number, latB: number, lonB: number):
 
   return (Math.atan2(y, x) / DEG_TO_RAD + 360) % 360;
 }
+
+export type LatLon = [lat: number, lon: number];
+
+// Reads "42.31, -83.03" or "42.31 N, 83.03 W".
+export function parseLatLon(text: string): LatLon | null {
+  const match = /^\s*(-?\d+(?:\.\d+)?)\s*([NS]?)\s*,\s*(-?\d+(?:\.\d+)?)\s*([EW]?)\s*$/i.exec(text);
+  if (!match) return null;
+
+  const [, latText, ns, lonText, ew] = match;
+  let lat = Number(latText);
+  let lon = Number(lonText);
+  if (ns.toUpperCase() === 'S') lat = -Math.abs(lat);
+  if (ew.toUpperCase() === 'W') lon = -Math.abs(lon);
+  return Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? [lat, lon] : null;
+}

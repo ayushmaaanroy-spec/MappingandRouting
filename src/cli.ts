@@ -13,7 +13,8 @@ import { TurnAwareRouter } from './route/ch_turn.ts';
 import { loadOrContract } from './route/ch_store.ts';
 import { startServer } from './server.ts';
 import { buildInstructions, formatDuration, formatInstructions } from './route/instructions.ts';
-import { toFixed, toDeg, haversine } from './util/geo.ts';
+import { parseLatLon, toDeg } from './util/geo.ts';
+import type { LatLon } from './util/geo.ts';
 
 function fmt(n: number): string {
   return n.toLocaleString('en-US');
@@ -114,16 +115,14 @@ function hierarchyPath(pbfPath: string, kind: 'road' | 'turn', metric: string): 
 }
 
 async function route(path: string, fromArg: string, toArg: string, metric: 'time' | 'distance'): Promise<void> {
-  const parse = (s: string, label: string): [number, number] => {
-    const parts = s.split(',').map(x => parseFloat(x.trim()));
-    if (parts.length !== 2 || !parts.every(Number.isFinite)) {
-      throw new Error(`bad ${label} coordinate "${s}" (expected "lat,lon")`);
-    }
-    return [parts[0], parts[1]];
+  const parse = (s: string, label: string): LatLon => {
+    const point = parseLatLon(s);
+    if (!point) throw new Error(`bad ${label} coordinate "${s}" (expected "lat,lon")`);
+    return point;
   };
 
-  const [fromLat, fromLon] = parse(fromArg, 'from');
-  const [toLat, toLon] = parse(toArg, 'to');
+  const from = parse(fromArg, 'from');
+  const to = parse(toArg, 'to');
 
   console.log(`\nLoading graph from ${path}...`);
   const g = await loadOrBuild(path, buildGraph);
@@ -131,15 +130,18 @@ async function route(path: string, fromArg: string, toArg: string, metric: 'time
   const csr = new Csr(g);
   console.log(`  indexed          ${(performance.now() - t0).toFixed(0)}ms\n`);
 
-  const src = csr.nearest(toFixed(fromLat), toFixed(fromLon));
-  const dst = csr.nearest(toFixed(toLat), toFixed(toLon));
-  if (src === -1 || dst === -1) { console.error('no vertices in graph'); process.exitCode = 1; return; }
+  const start = csr.snap(from);
+  const end = csr.snap(to);
+  if (!start || !end) {
+    console.error(`${start ? toArg : fromArg} is not on this map`);
+    process.exitCode = 1;
+    return;
+  }
+  const src = start.vertex;
+  const dst = end.vertex;
 
-  const snapFrom = haversine(toFixed(fromLat), toFixed(fromLon), csr.lat[src], csr.lon[src]);
-  const snapTo = haversine(toFixed(toLat), toFixed(toLon), csr.lat[dst], csr.lon[dst]);
-
-  console.log(`  from   ${fromLat},${fromLon}  -> vertex ${fmt(src)} (snapped ${snapFrom.toFixed(0)}m)`);
-  console.log(`  to     ${toLat},${toLon}  -> vertex ${fmt(dst)} (snapped ${snapTo.toFixed(0)}m)\n`);
+  console.log(`  from   ${from}  -> vertex ${fmt(src)} (snapped ${start.metres.toFixed(0)}m)`);
+  console.log(`  to     ${to}  -> vertex ${fmt(dst)} (snapped ${end.metres.toFixed(0)}m)\n`);
 
   const t1 = performance.now();
   const turns = new TurnTable(csr, g.restrictions);
@@ -214,7 +216,7 @@ async function bench(path: string, count: number, minKm: number, maxKm: number):
   console.log(`\nSampling ${fmt(count)} pairs between ${minKm} and ${maxKm} km apart...\n`);
 
   const pairs = samplePairs(csr, count, minKm, maxKm);
-  if (pairs.length === 0) { console.error('  no pairs found in that distance band\n'); return; }
+  if (pairs.length === 0) { console.error('  no pairs found in that distance band\n'); process.exitCode = 1; return; }
 
   const r = compareRestrictions(csr, turns, pairs);
 
@@ -276,7 +278,7 @@ async function ch(path: string, count: number): Promise<void> {
   }
 
   console.log(`  queries compared ${fmt(compared)}`);
-  console.log(`  cost mismatches  ${fmt(mismatches)} ${mismatches === 0 ? '(exact match)' : '<-- BUG'}`);
+  console.log(`  cost mismatches  ${fmt(mismatches)} ${mismatches > 0 ? '<-- BUG' : compared > 0 ? '(exact match)' : ''}`);
   console.log(`  worst abs diff   ${worstAbs.toExponential(2)} s`);
   console.log(`  settled  CH      ${fmt(Math.round(chSettled / Math.max(1, compared)))} vertices/query`);
   console.log(`  settled  Dijkstra${fmt(Math.round(djSettled / Math.max(1, compared)))} vertices/query`);
@@ -284,7 +286,8 @@ async function ch(path: string, count: number): Promise<void> {
   console.log(`  avg time Dijkstra${(djMs / Math.max(1, compared)).toFixed(1)}ms`);
   console.log(`  speedup          ${(djMs / Math.max(1e-9, chMs)).toFixed(0)}x\n`);
 
-  if (mismatches > 0) process.exitCode = 1;
+  if (compared === 0) console.error('  no routes were compared, so this checked nothing\n');
+  if (compared === 0 || mismatches > 0) process.exitCode = 1;
 }
 
 async function chturn(path: string, count: number): Promise<void> {
@@ -337,7 +340,7 @@ async function chturn(path: string, count: number): Promise<void> {
   }
 
   console.log(`  queries compared ${fmt(compared)}`);
-  console.log(`  cost mismatches  ${fmt(mismatches)} ${mismatches === 0 ? '(exact match)' : '<-- BUG'}`);
+  console.log(`  cost mismatches  ${fmt(mismatches)} ${mismatches > 0 ? '<-- BUG' : compared > 0 ? '(exact match)' : ''}`);
   console.log(`  worst abs diff   ${worst.toExponential(2)} s`);
   console.log(`  settled  CH      ${fmt(Math.round(fastSettled / Math.max(1, compared)))} /query`);
   console.log(`  settled  Dijkstra${fmt(Math.round(slowSettled / Math.max(1, compared)))} /query`);
@@ -345,7 +348,15 @@ async function chturn(path: string, count: number): Promise<void> {
   console.log(`  avg time Dijkstra${(slowMs / Math.max(1, compared)).toFixed(1)}ms`);
   console.log(`  speedup          ${(slowMs / Math.max(1e-9, fastMs)).toFixed(0)}x\n`);
 
-  if (mismatches > 0) process.exitCode = 1;
+  if (compared === 0) console.error('  no routes were compared, so this checked nothing\n');
+  if (compared === 0 || mismatches > 0) process.exitCode = 1;
+}
+
+function positive(arg: string | undefined, fallback: number, zeroAllowed = false): number {
+  const n = Number(arg ?? fallback);
+  if (n === 0 && zeroAllowed) return 0;
+  if (!(n > 0 && n < Infinity)) throw new Error(`expected a number above 0, not "${arg}"`);
+  return n;
 }
 
 const USAGE = `usage:
@@ -377,17 +388,17 @@ async function main(): Promise<void> {
     }
     case 'bench': {
       if (!args[0]) { console.error(USAGE); process.exitCode = 1; return; }
-      await bench(args[0], Number(args[1] ?? 200), Number(args[2] ?? 1), Number(args[3] ?? 8));
+      await bench(args[0], positive(args[1], 200), positive(args[2], 1, true), positive(args[3], 8));
       break;
     }
     case 'ch': {
       if (!args[0]) { console.error(USAGE); process.exitCode = 1; return; }
-      await ch(args[0], Number(args[1] ?? 200));
+      await ch(args[0], positive(args[1], 200));
       break;
     }
     case 'chturn': {
       if (!args[0]) { console.error(USAGE); process.exitCode = 1; return; }
-      await chturn(args[0], Number(args[1] ?? 200));
+      await chturn(args[0], positive(args[1], 200));
       break;
     }
     case 'serve': {

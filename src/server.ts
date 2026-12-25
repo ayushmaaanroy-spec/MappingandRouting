@@ -12,7 +12,7 @@ import { expand } from './graph/expanded.ts';
 import { loadOrContract } from './route/ch_store.ts';
 import { TurnAwareRouter } from './route/ch_turn.ts';
 import { buildInstructions } from './route/instructions.ts';
-import { toFixed, toDeg, haversine } from './util/geo.ts';
+import { parseLatLon, toFixed, toDeg } from './util/geo.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -178,25 +178,17 @@ function classify(kph: number): number {
   return 5;
 }
 
-function route(csr: Csr, router: TurnAwareRouter, url: URL): object {
-  const parse = (k: string): [number, number] | null => {
-    const raw = url.searchParams.get(k);
-    if (!raw) return null;
-    const parts = raw.split(',').map(Number);
-    if (parts.length !== 2 || !parts.every(Number.isFinite)) return null;
-    return [parts[0], parts[1]];
-  };
-
-  const from = parse('from');
-  const to = parse('to');
+export function route(csr: Csr, router: TurnAwareRouter, url: URL): object {
+  const from = parseLatLon(url.searchParams.get('from') ?? '');
+  const to = parseLatLon(url.searchParams.get('to') ?? '');
   if (!from || !to) return { ok: false, error: 'expected from=lat,lon and to=lat,lon' };
 
-  const src = csr.nearest(toFixed(from[0]), toFixed(from[1]));
-  const dst = csr.nearest(toFixed(to[0]), toFixed(to[1]));
-  if (src === -1 || dst === -1) return { ok: false, error: 'no vertices in graph' };
+  const start = csr.snap(from);
+  const end = csr.snap(to);
+  if (!start || !end) return { ok: false, error: `The ${start ? 'destination' : 'start'} is not on the loaded map.` };
 
   const started = performance.now();
-  const r = router.route(src, dst);
+  const r = router.route(start.vertex, end.vertex);
   const queryMs = performance.now() - started;
 
   if (!r) return { ok: false, error: 'no route found (disconnected road network)' };
@@ -233,7 +225,7 @@ function route(csr: Csr, router: TurnAwareRouter, url: URL): object {
     queryMs,
     settled: r.settled,
     segments: r.edges.length,
-    snapFrom: haversine(toFixed(from[0]), toFixed(from[1]), csr.lat[src], csr.lon[src]),
-    snapTo: haversine(toFixed(to[0]), toFixed(to[1]), csr.lat[dst], csr.lon[dst]),
+    snapFrom: start.metres,
+    snapTo: end.metres,
   };
 }

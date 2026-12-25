@@ -301,7 +301,7 @@ async function requestRoute() {
   if (markers.length < 2) return;
   const [a, b] = markers;
   setStatus('routing…');
-  const q = new URLSearchParams({ from: `${a.lat},${a.lon}`, to: `${b.lat},${b.lon}` });
+  const q = new URLSearchParams({ from: fmtLatLon(a), to: fmtLatLon(b) });
   const r = await (await fetch('/api/route?' + q)).json();
 
   if (!r.ok) { setStatus(r.error, true); return; }

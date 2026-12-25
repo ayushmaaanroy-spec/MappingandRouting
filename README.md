@@ -114,6 +114,7 @@ and reads it back. `test/routing.ts` checks a few routes worked out by hand, the
 compares both hierarchies with Dijkstra on randomly generated towns.
 `test/roads.ts` checks which roads and turns are kept from small hand made maps.
 `test/directions.ts` checks the turn by turn text.
+`test/points.ts` checks finding the nearest junction to a point.
 `test/cache.ts` checks that saved files are rebuilt when the map changes or a save
 was cut short.
 
