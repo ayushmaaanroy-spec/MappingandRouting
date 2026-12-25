@@ -1,29 +1,13 @@
-/**
- * Binary cache for a contracted hierarchy.
- *
- * Contraction is the most expensive step in the whole pipeline. A minute for
- * the junction graph, several for the turn graph. Its output is a pure function
- * of the road graph and the metric, so caching it turns a multi minute
- * startup into a load.
- *
- * Same layout as the graph cache: magic, JSON header describing each section's
- * byte range, then raw typed arrays. Reads slice-and-copy so we never depend on
- * the alignment a packed layout happens to produce.
- */
-
 import { readFile, writeFile, stat } from 'node:fs/promises';
 import { ContractedGraph } from './ch.ts';
 import type { ChStats } from './ch.ts';
 
-// On disk format tag, not the project name. Changing it would throw away every
-// contracted hierarchy already on disk, which is minutes of work each.
 const MAGIC = 'ATLASCH1';
 
 interface Section { off: number; len: number }
 interface Header {
   vertexCount: number;
   stats: ChStats;
-  /** Guards against loading a hierarchy built for a different graph. */
   sourceVertices: number;
   sourceEdges: number;
   sections: Record<string, Section>;
@@ -86,8 +70,6 @@ export async function loadCh(
   const headerStart = MAGIC.length + 4;
   const header: Header = JSON.parse(buf.subarray(headerStart, headerStart + headerLen).toString('utf8'));
 
-  // A hierarchy is only valid for the exact graph it was built from. Loading a
-  // mismatched one would silently return wrong routes, so refuse.
   if (header.sourceVertices !== sourceVertices || header.sourceEdges !== sourceEdges) {
     throw new Error(
       `hierarchy was built for a different graph ` +
@@ -118,7 +100,6 @@ export async function loadCh(
   });
 }
 
-/** Load a cached hierarchy if it matches, otherwise contract and cache. */
 export async function loadOrContract(
   cachePath: string,
   sourceVertices: number,
@@ -133,7 +114,7 @@ export async function loadOrContract(
     if (log) process.stderr.write(`  loaded cached hierarchy  ${(performance.now() - t0).toFixed(0)}ms\n`);
     return ch;
   } catch {
-    // Missing, stale, or built for another graph: contract fresh.
+    // Rebuild if the cache cannot be used.
   }
 
   const ch = contract();

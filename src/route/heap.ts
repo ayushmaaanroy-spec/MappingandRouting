@@ -1,17 +1,8 @@
-/**
- * Binary min-heap of (cost, item) pairs over typed arrays.
- *
- * Uses lazy deletion rather than decrease-key: a relaxed item is pushed again
- * and stale pops are discarded by the caller checking a `done` flag. On road
- * networks each item is reinserted only a couple of times, so the wasted space
- * is small and we avoid maintaining a position index entirely.
- */
 export class Heap {
   private cost: Float64Array;
   private item: Uint32Array;
   size = 0;
 
-  /** Cost of the most recent pop. */
   poppedCost = 0;
 
   constructor(capacity = 1024) {
@@ -39,7 +30,6 @@ export class Heap {
     }
   }
 
-  /** Least cost currently in the heap. Caller must check `size` first. */
   peekCost(): number {
     return this.cost[0];
   }

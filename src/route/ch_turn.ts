@@ -1,13 +1,3 @@
-/**
- * Turn-aware routing: CH queries over the edge-expanded graph.
- *
- * The contracted hierarchy here is built from turns, not junctions, so its
- * answers already respect restrictions. What is left is translation at the
- * boundaries: callers speak in junctions ("route from vertex 412 to vertex
- * 9981") while the hierarchy speaks in road edges. A journey out of a junction
- * may begin on any road leaving it, so the search is seeded with all of them.
- */
-
 import type { Csr } from '../graph/csr.ts';
 import type { TurnTable } from '../graph/restrictions.ts';
 import type { ExpandedGraph } from '../graph/expanded.ts';
@@ -18,7 +8,6 @@ import type { Metric } from './dijkstra.ts';
 
 export interface TurnRoute {
   cost: number;
-  /** Road edge indices (into the Csr), in travel order. */
   edges: number[];
   settled: number;
   millis: number;
@@ -50,9 +39,7 @@ export class TurnAwareRouter {
     const r = this.engine.runMulti(from.nodes, from.costs, to.nodes, to.costs);
     if (!r) return null;
 
-    // The forward search starts *on* a road edge, so that first edge is part
-    // of the path but is not represented by any turn. Every turn after it
-    // names the road edge it enters.
+    // Add the first road separately. Turns only give the next road.
     const edges: number[] = [r.startNode];
     for (const t of r.edges) edges.push(this.expanded.roadEdgeOf[t]);
 

@@ -1,32 +1,8 @@
-/**
- * Shortest path that respects turn restrictions.
- *
- * Plain Dijkstra labels vertices, which quietly assumes the best way to reach a
- * junction has nothing to do with how you got there. Turn restrictions break
- * that. Arriving on the wrong approach can make the turn you need illegal, so a
- * cheaper arrival can actually be the worse one.
- *
- * The fix is to label edges instead. The search state becomes "I have just
- * driven edge e", and expanding it means looking at every out edge of e's head
- * that the turn table allows. That puts optimal substructure back, because the
- * state now carries the approach direction that legality depends on.
- *
- * Same idea as building the edge expanded graph, but done on the fly. The 7.6M
- * turn edges Ontario would need never get materialised, they just get
- * enumerated during expansion. Cost is one Float64 and one Int32 per directed
- * edge, about 38 MB for a province.
- */
-
 import type { Csr } from '../graph/csr.ts';
 import type { TurnTable } from '../graph/restrictions.ts';
 import { Heap } from './heap.ts';
 import type { Metric, RouteResult } from './dijkstra.ts';
 
-/**
- * Shortest path from `source` to `target` honouring turn restrictions.
- * Pass `turns = null` to search without them, which is useful for measuring
- * exactly how much difference the restrictions make.
- */
 export function edgeDijkstra(
   csr: Csr,
   source: number,
@@ -49,8 +25,7 @@ export function edgeDijkstra(
 
   const heap = new Heap(1 << 16);
 
-  // Seed with every edge leaving the source. There is no arriving edge yet, so
-  // no turn is being made and nothing can be restricted.
+  // No turn to check at the start.
   for (let i = csr.offset[source]; i < csr.offset[source + 1]; i++) {
     dist[i] = weights[i];
     heap.push(dist[i], i);
@@ -63,7 +38,7 @@ export function edgeDijkstra(
     const cur = heap.pop();
     const d = heap.poppedCost;
 
-    if (done[cur]) continue; // stale entry
+    if (done[cur]) continue;
     done[cur] = 1;
     settled++;
 
@@ -85,12 +60,10 @@ export function edgeDijkstra(
 
   if (finalEdge === -1) return null;
 
-  // Walk the edge chain backwards.
   const revEdges: number[] = [];
   for (let cur = finalEdge; cur !== -1; cur = prev[cur]) revEdges.push(cur);
   revEdges.reverse();
 
-  // Vertices are the source followed by each edge's head.
   const path = new Uint32Array(revEdges.length + 1);
   path[0] = source;
   for (let i = 0; i < revEdges.length; i++) path[i + 1] = csr.target[revEdges[i]];
