@@ -134,7 +134,7 @@ let W = 0, H = 0, dpr = 1;
 
 let roads = null;
 let route = null;
-let markers = [];
+let markers = [null, null]; // start and destination
 let loadingRoads = false;
 let pendingRoads = false;
 
@@ -250,6 +250,7 @@ function draw() {
   }
 
   markers.forEach((m, i) => {
+    if (!m) return;
     const [x, y] = toScreen(m.lat, m.lon);
     ctx.beginPath();
     ctx.arc(x, y, 7, 0, Math.PI * 2);
@@ -297,14 +298,36 @@ function scheduleRoads() {
   roadTimer = setTimeout(loadRoads, 140);
 }
 
-async function requestRoute() {
-  if (markers.length < 2) return;
-  const [a, b] = markers;
-  setStatus('routing…');
-  const q = new URLSearchParams({ from: fmtLatLon(a), to: fmtLatLon(b) });
-  const r = await (await fetch('/api/route?' + q)).json();
+function clearRoute() {
+  route = null;
+  document.getElementById('steps').innerHTML = '';
+  document.getElementById('stats').classList.remove('on');
+}
 
-  if (!r.ok) { setStatus(r.error, true); return; }
+// Anyone can edit road names in OpenStreetMap, so they can contain HTML.
+function escapeHtml(text) {
+  return text.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+}
+
+async function requestRoute() {
+  const [a, b] = markers;
+  clearRoute();
+  setError('');
+  setStatus('routing…');
+  draw();
+
+  const q = new URLSearchParams({ from: fmtLatLon(a), to: fmtLatLon(b) });
+  let r;
+  try {
+    r = await (await fetch('/api/route?' + q)).json();
+  } catch (e) {
+    r = { ok: false, error: 'Could not reach the server.' };
+  }
+
+  // The points may have changed while waiting for the answer.
+  if (markers[0] !== a || markers[1] !== b) return;
+
+  if (!r.ok) { setStatus('no route'); setError(r.error); return; }
 
   route = { coords: r.coords };
   document.getElementById('stats').classList.add('on');
@@ -321,7 +344,7 @@ async function requestRoute() {
   };
   document.getElementById('steps').innerHTML = r.steps.map((s) => {
     const ic = icons[s.modifier] || icons[s.type] || '·';
-    const road = s.name || 'unnamed road';
+    const road = escapeHtml(s.name || 'unnamed road');
     let text;
     if (s.type === 'depart') text = `Head out on ${road}`;
     else if (s.type === 'arrive') text = 'Arrive at your destination';
@@ -338,8 +361,6 @@ async function requestRoute() {
   if (worstSnap > 2000) {
     setError(`Nearest road is ${(worstSnap / 1000).toFixed(1)} km from a point you ` +
              `entered. Check the coordinates are inside the loaded region.`);
-  } else {
-    setError('');
   }
 
   setStatus(`${r.km.toFixed(1)} km · ${r.queryMs.toFixed(2)} ms · ${r.settled.toLocaleString()} settled`);
@@ -370,17 +391,29 @@ function fmtLatLon(m) {
   return `${m.lat.toFixed(5)}, ${m.lon.toFixed(5)}`;
 }
 
-function syncFields() {
-  fromEl.value = markers[0] ? fmtLatLon(markers[0]) : '';
-  toEl.value = markers[1] ? fmtLatLon(markers[1]) : '';
-}
-
 function setError(msg) {
   errEl.textContent = msg || '';
 }
 
+// Either point can be null. That leaves its box alone, so a typo can be corrected.
+function setPoints(a, b) {
+  markers = [a, b];
+  if (a) fromEl.value = fmtLatLon(a);
+  if (b) toEl.value = fmtLatLon(b);
+  setError('');
+  document.getElementById('hint').textContent =
+    a && b ? 'Click again to start a new route.'
+    : a ? 'Now click a destination.'
+    : b ? 'Now click a start.'
+    : 'Click the map, or type coordinates below.';
+
+  if (a && b) { requestRoute(); return; }
+  clearRoute();
+  scheduleRoads();
+  draw();
+}
+
 function frameMarkers() {
-  if (markers.length < 2) return;
   const xs = markers.map(m => projX(m.lon));
   const ys = markers.map(m => projY(m.lat));
   const x0 = Math.min(...xs), x1 = Math.max(...xs);
@@ -395,21 +428,18 @@ function frameMarkers() {
   ));
 }
 
-async function routeFromFields() {
+function routeFromFields() {
   const a = parseLatLon(fromEl.value);
   const b = parseLatLon(toEl.value);
 
+  setPoints(a, b);
   if (!a && !b) return setError('Enter coordinates as "lat, lon". For example 43.6534, -79.3841');
   if (!a) return setError('Start is not a valid "lat, lon" coordinate.');
   if (!b) return setError('Destination is not a valid "lat, lon" coordinate.');
 
-  setError('');
-  markers = [a, b];
-  syncFields();
   frameMarkers();
   draw();
   scheduleRoads();
-  await requestRoute();
 }
 
 document.getElementById('go').addEventListener('click', routeFromFields);
@@ -424,11 +454,14 @@ document.getElementById('swap').addEventListener('click', () => {
   const a = fromEl.value;
   fromEl.value = toEl.value;
   toEl.value = a;
-  if (markers.length === 2) routeFromFields();
+
+  if (fromEl.value.trim() && toEl.value.trim()) routeFromFields();
+  else setPoints(parseLatLon(fromEl.value), parseLatLon(toEl.value));
 });
 
 let drag = null;
 canvas.addEventListener('mousedown', (e) => {
+  if (e.button !== 0) return;
   drag = { x: e.clientX, y: e.clientY, cx: view.cx, cy: view.cy, moved: false };
 });
 window.addEventListener('mousemove', (e) => {
@@ -443,19 +476,21 @@ window.addEventListener('mouseup', (e) => {
   if (!drag) return;
   const wasDrag = drag.moved;
   drag = null;
-  if (wasDrag) { scheduleRoads(); return; }
+  scheduleRoads(); // A click can move the map by a few pixels too.
+  if (wasDrag) return;
 
   const r = canvas.getBoundingClientRect();
   const [lat, lon] = toLatLon(e.clientX - r.left, e.clientY - r.top);
-  if (markers.length >= 2) { markers = []; route = null; document.getElementById('steps').innerHTML = ''; }
-  markers.push({ lat, lon });
-  setError('');
-  syncFields();
-  document.getElementById('hint').textContent = markers.length === 1
-    ? 'Now click a destination.'
-    : 'Click again to start a new route.';
-  draw();
-  if (markers.length === 2) requestRoute();
+  if (Math.abs(lon) > 180) return; // Next to the map, when zoomed all the way out.
+
+  // Fill in whichever point is missing, or start over if both are there.
+  const from = parseLatLon(fromEl.value), to = parseLatLon(toEl.value);
+  if (from && !to) setPoints(from, { lat, lon });
+  else if (to && !from) setPoints({ lat, lon }, to);
+  else {
+    if (to) toEl.value = '';
+    setPoints({ lat, lon }, null);
+  }
 });
 
 canvas.addEventListener('wheel', (e) => {
@@ -473,13 +508,8 @@ canvas.addEventListener('wheel', (e) => {
 }, { passive: false });
 
 document.getElementById('clear').addEventListener('click', () => {
-  markers = []; route = null;
-  document.getElementById('steps').innerHTML = '';
-  document.getElementById('stats').classList.remove('on');
-  document.getElementById('hint').textContent = 'Click the map, or type coordinates below.';
-  syncFields();
-  setError('');
-  draw();
+  fromEl.value = toEl.value = '';
+  setPoints(null, null);
 });
 
 new ResizeObserver(resize).observe(document.getElementById('map'));
