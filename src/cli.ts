@@ -7,7 +7,9 @@ import { TurnTable } from './graph/restrictions.ts';
 import { dijkstra } from './route/dijkstra.ts';
 import { edgeDijkstra } from './route/edge_dijkstra.ts';
 import { samplePairs, compareRestrictions } from './route/validate.ts';
+import type { PairSample } from './route/validate.ts';
 import { ChQuery, roadSearchGraph } from './route/ch.ts';
+import type { ContractedGraph } from './route/ch.ts';
 import { expand } from './graph/expanded.ts';
 import { TurnAwareRouter } from './route/ch_turn.ts';
 import { loadOrContract } from './route/ch_store.ts';
@@ -231,6 +233,60 @@ async function bench(path: string, count: number, minKm: number, maxKm: number):
               `${(r.freeMs / Math.max(1, r.routed)).toFixed(0)}ms unrestricted\n`);
 }
 
+function printHierarchy(contracted: ContractedGraph): void {
+  const s = contracted.stats;
+  console.log(`  shortcuts        ${fmt(s.shortcuts)}  (+${(100 * s.shortcuts / s.originalEdges).toFixed(1)}% edges)`);
+  console.log(`  max degree       ${fmt(s.maxDegree)}`);
+  console.log(`  preprocess time  ${s.seconds.toFixed(1)}s`);
+  console.log(`  memory           ${(contracted.bytes / 1e6).toFixed(0)} MB\n`);
+}
+
+type Router = (p: PairSample) => { cost: number; settled: number; millis: number } | null;
+
+// Runs the hierarchy and Dijkstra on the same trips and checks that the costs match.
+function compare(pairs: PairSample[], hierarchy: Router, reference: Router): void {
+  let mismatches = 0;
+  let compared = 0;
+  let chMs = 0;
+  let djMs = 0;
+  let chSettled = 0;
+  let djSettled = 0;
+  let worst = 0;
+
+  for (const p of pairs) {
+    const fast = hierarchy(p);
+    const slow = reference(p);
+
+    if (!fast || !slow) {
+      if (Boolean(fast) !== Boolean(slow)) mismatches++;
+      continue;
+    }
+    compared++;
+    chMs += fast.millis;
+    djMs += slow.millis;
+    chSettled += fast.settled;
+    djSettled += slow.settled;
+
+    // Adding costs in a different order can affect rounding.
+    const diff = Math.abs(fast.cost - slow.cost);
+    if (diff > worst) worst = diff;
+    if (diff > 1e-6 * Math.max(1, slow.cost)) mismatches++;
+  }
+
+  const trips = Math.max(1, compared);
+  console.log(`  queries compared ${fmt(compared)}`);
+  console.log(`  cost mismatches  ${fmt(mismatches)} ${mismatches > 0 ? '<-- BUG' : compared > 0 ? '(exact match)' : ''}`);
+  console.log(`  worst abs diff   ${worst.toExponential(2)} s`);
+  console.log(`  settled  CH      ${fmt(Math.round(chSettled / trips))} vertices/query`);
+  console.log(`  settled  Dijkstra${fmt(Math.round(djSettled / trips))} vertices/query`);
+  console.log(`  avg time CH      ${(chMs / trips).toFixed(2)}ms`);
+  console.log(`  avg time Dijkstra${(djMs / trips).toFixed(1)}ms`);
+  console.log(`  speedup          ${(djMs / Math.max(1e-9, chMs)).toFixed(0)}x\n`);
+
+  if (compared === 0) console.error('  no routes were compared, so this checked nothing\n');
+  if (compared === 0 || mismatches > 0) process.exitCode = 1;
+}
+
 async function ch(path: string, count: number): Promise<void> {
   console.log(`\nLoading graph from ${path}...`);
   const g = await loadOrBuild(path, buildGraph);
@@ -240,54 +296,17 @@ async function ch(path: string, count: number): Promise<void> {
   console.log('Contracting...');
   const sg = roadSearchGraph(csr, 'time');
   const contracted = await loadOrContract(hierarchyPath(path, 'road', 'time'), sg);
-  const cs = contracted.stats;
-  console.log(`  shortcuts        ${fmt(cs.shortcuts)}  (+${(100 * cs.shortcuts / cs.originalEdges).toFixed(1)}% edges)`);
-  console.log(`  max degree       ${fmt(cs.maxDegree)}`);
-  console.log(`  preprocess time  ${cs.seconds.toFixed(1)}s`);
-  console.log(`  memory           ${(contracted.bytes / 1e6).toFixed(0)} MB\n`);
+  printHierarchy(contracted);
 
   const pairs = samplePairs(csr, count, 20, 600);
   console.log(`Validating ${fmt(pairs.length)} random long-distance queries...\n`);
 
-  let mismatches = 0;
-  let chMs = 0;
-  let djMs = 0;
-  let chSettled = 0;
-  let djSettled = 0;
-  let compared = 0;
-  let worstAbs = 0;
-
   const engine = new ChQuery(contracted);
-
-  for (const p of pairs) {
-    const fast = engine.run(p.source, p.target);
-    const slow = dijkstra(csr, p.source, p.target, 'time');
-
-    if (!fast || !slow) {
-      if (Boolean(fast) !== Boolean(slow)) mismatches++;
-      continue;
-    }
-    compared++;
-    chMs += fast.millis; djMs += slow.millis;
-    chSettled += fast.settled; djSettled += slow.settled;
-
-    // Adding costs in a different order can affect rounding.
-    const diff = Math.abs(fast.cost - slow.cost);
-    if (diff > worstAbs) worstAbs = diff;
-    if (diff > 1e-6 * Math.max(1, slow.cost)) mismatches++;
-  }
-
-  console.log(`  queries compared ${fmt(compared)}`);
-  console.log(`  cost mismatches  ${fmt(mismatches)} ${mismatches > 0 ? '<-- BUG' : compared > 0 ? '(exact match)' : ''}`);
-  console.log(`  worst abs diff   ${worstAbs.toExponential(2)} s`);
-  console.log(`  settled  CH      ${fmt(Math.round(chSettled / Math.max(1, compared)))} vertices/query`);
-  console.log(`  settled  Dijkstra${fmt(Math.round(djSettled / Math.max(1, compared)))} vertices/query`);
-  console.log(`  avg time CH      ${(chMs / Math.max(1, compared)).toFixed(2)}ms`);
-  console.log(`  avg time Dijkstra${(djMs / Math.max(1, compared)).toFixed(1)}ms`);
-  console.log(`  speedup          ${(djMs / Math.max(1e-9, chMs)).toFixed(0)}x\n`);
-
-  if (compared === 0) console.error('  no routes were compared, so this checked nothing\n');
-  if (compared === 0 || mismatches > 0) process.exitCode = 1;
+  compare(
+    pairs,
+    p => engine.run(p.source, p.target),
+    p => dijkstra(csr, p.source, p.target, 'time'),
+  );
 }
 
 async function chturn(path: string, count: number): Promise<void> {
@@ -306,50 +325,18 @@ async function chturn(path: string, count: number): Promise<void> {
 
   console.log('Contracting the turn graph...');
   const contracted = await loadOrContract(hierarchyPath(path, 'turn', 'time'), ex);
-  const cs = contracted.stats;
-  console.log(`  shortcuts        ${fmt(cs.shortcuts)}  (+${(100 * cs.shortcuts / cs.originalEdges).toFixed(1)}%)`);
-  console.log(`  max degree       ${fmt(cs.maxDegree)}`);
-  console.log(`  preprocess time  ${cs.seconds.toFixed(1)}s`);
-  console.log(`  memory           ${(contracted.bytes / 1e6).toFixed(0)} MB\n`);
+  printHierarchy(contracted);
 
   const router = new TurnAwareRouter(csr, turns, ex, contracted, 'time');
 
   const pairs = samplePairs(csr, count, 2, 30);
   console.log(`Validating ${fmt(pairs.length)} queries against turn-aware Dijkstra...\n`);
 
-  let mismatches = 0;
-  let compared = 0;
-  let fastMs = 0;
-  let slowMs = 0;
-  let fastSettled = 0;
-  let slowSettled = 0;
-  let worst = 0;
-
-  for (const p of pairs) {
-    const fast = router.route(p.source, p.target);
-    const slow = edgeDijkstra(csr, p.source, p.target, 'time', turns);
-
-    if (!fast || !slow) { if (Boolean(fast) !== Boolean(slow)) mismatches++; continue; }
-    compared++;
-    fastMs += fast.millis; slowMs += slow.millis;
-    fastSettled += fast.settled; slowSettled += slow.settled;
-
-    const diff = Math.abs(fast.cost - slow.cost);
-    if (diff > worst) worst = diff;
-    if (diff > 1e-6 * Math.max(1, slow.cost)) mismatches++;
-  }
-
-  console.log(`  queries compared ${fmt(compared)}`);
-  console.log(`  cost mismatches  ${fmt(mismatches)} ${mismatches > 0 ? '<-- BUG' : compared > 0 ? '(exact match)' : ''}`);
-  console.log(`  worst abs diff   ${worst.toExponential(2)} s`);
-  console.log(`  settled  CH      ${fmt(Math.round(fastSettled / Math.max(1, compared)))} /query`);
-  console.log(`  settled  Dijkstra${fmt(Math.round(slowSettled / Math.max(1, compared)))} /query`);
-  console.log(`  avg time CH      ${(fastMs / Math.max(1, compared)).toFixed(2)}ms`);
-  console.log(`  avg time Dijkstra${(slowMs / Math.max(1, compared)).toFixed(1)}ms`);
-  console.log(`  speedup          ${(slowMs / Math.max(1e-9, fastMs)).toFixed(0)}x\n`);
-
-  if (compared === 0) console.error('  no routes were compared, so this checked nothing\n');
-  if (compared === 0 || mismatches > 0) process.exitCode = 1;
+  compare(
+    pairs,
+    p => router.route(p.source, p.target),
+    p => edgeDijkstra(csr, p.source, p.target, 'time', turns),
+  );
 }
 
 function positive(arg: string | undefined, fallback: number, zeroAllowed = false): number {
