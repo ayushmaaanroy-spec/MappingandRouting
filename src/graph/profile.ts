@@ -85,8 +85,6 @@ export function evaluateWay(tags: TagView): WayInfo | null {
   const base = SPEEDS[highway];
   if (base === undefined) return null;
 
-  if (highway === 'construction' || highway === 'proposed') return null;
-
   const allowed = carsAllowed(tags);
   if (allowed === false) return null;
   if (allowed === undefined && tags.get('service') === 'emergency_access') return null;
@@ -122,9 +120,3 @@ export function evaluateWay(tags: TagView): WayInfo | null {
     roundabout,
   };
 }
-
-export const CLASS_RANK: Record<string, number> = {
-  motorway: 0, trunk: 1, primary: 2, secondary: 3, tertiary: 4,
-  unclassified: 5, residential: 6, living_street: 7, service: 8, track: 9, road: 5,
-  motorway_link: 0, trunk_link: 1, primary_link: 2, secondary_link: 3, tertiary_link: 4,
-};

@@ -1,5 +1,5 @@
 import type { Csr } from '../graph/csr.ts';
-import { Vec, u32, i32, f64, u8 } from '../util/vec.ts';
+import { u32, i32, f64, u8 } from '../util/vec.ts';
 import { Heap } from './heap.ts';
 import type { Metric } from './dijkstra.ts';
 
@@ -513,10 +513,6 @@ export class ChQuery {
 
     return { cost: best, edges, settled, millis: performance.now() - started, startNode, endNode };
   }
-}
-
-export function query(ch: ContractedGraph, source: number, target: number): ChResult | null {
-  return new ChQuery(ch).run(source, target);
 }
 
 function unpack(ch: ContractedGraph, edge: number, out: number[]): void {
