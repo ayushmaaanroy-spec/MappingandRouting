@@ -27,6 +27,8 @@ export class Csr {
   osmId: Float64Array;
   blocked: Uint32Array;
   names: string[];
+  junctionExit: Map<number, string>;
+  rampExit: Map<number, string>;
 
   vertexCount: number;
   edgeCount: number;
@@ -49,6 +51,8 @@ export class Csr {
     this.osmId = g.vertexOsmId;
     this.blocked = g.blocked;
     this.names = g.names;
+    this.junctionExit = g.junctionExit;
+    this.rampExit = g.rampExit;
 
     const offset = new Uint32Array(v + 1);
     for (let i = 0; i < e; i++) offset[g.edgeFrom[i] + 1]++;

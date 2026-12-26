@@ -9,6 +9,7 @@ export interface WayInfo {
   forwardSpeed: number;
   backwardSpeed: number;
   roundabout: boolean;
+  ramp: boolean;
 }
 
 const SPEEDS: Record<string, number> = {
@@ -118,5 +119,6 @@ export function evaluateWay(tags: TagView): WayInfo | null {
     forwardSpeed: speed('maxspeed:forward'),
     backwardSpeed: speed('maxspeed:backward'),
     roundabout,
+    ramp: highway.endsWith('_link'),
   };
 }

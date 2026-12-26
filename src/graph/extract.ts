@@ -36,7 +36,7 @@ export interface RoadGraph {
   edgeTime: Float32Array; // seconds
   edgeWay: Float64Array;
   edgeName: Uint32Array;
-  edgeFlags: Uint8Array; // Bit 0 for roundabouts, bit 1 for reversed shapes.
+  edgeFlags: Uint8Array; // Bit 0 for roundabouts, bit 1 for reversed shapes, bit 2 for ramps.
 
   // Both directions share the same shape points.
   geomLat: Int32Array;
@@ -50,6 +50,10 @@ export interface RoadGraph {
   blocked: Uint32Array; // Vertices with a barrier that cars can't pass.
 
   restrictions: RawRestriction[];
+
+  // Exit numbers by OSM ID. The junction has one, and the ramp can have its own.
+  junctionExit: Map<number, string>;
+  rampExit: Map<number, string>;
 
   stats: ExtractStats;
 }
@@ -78,7 +82,9 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
   const nameIndex = new Map<string, number>([['', 0]]);
 
   const internName = (tags: TagView): number => {
-    const raw = tags.get('name') ?? tags.get('ref') ?? '';
+    // An exit ramp can still have the ref of the highway it leaves. That isn't its name.
+    const ref = tags.get('junction:ref') ? '' : tags.get('ref');
+    const raw = tags.get('name') ?? ref ?? '';
     let idx = nameIndex.get(raw);
     if (idx === undefined) {
       idx = names.length;
@@ -93,6 +99,13 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
 
   const restrictions: RawRestriction[] = [];
   let viaWayRestrictions = 0;
+
+  const junctionExit = new Map<number, string>();
+  const rampExit = new Map<number, string>();
+  const saveExit = (map: Map<number, string>, id: number, number: string | undefined) => {
+    const clean = number?.split(';').map(part => part.trim()).filter(Boolean).join('/');
+    if (clean) map.set(id, clean);
+  };
 
   say('  pass 1/3  scanning ways...');
 
@@ -142,7 +155,8 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
         wayRefStart.push(wayRefs.length);
         wayRefCount.push(refs.length);
         wayName.push(internName(tags));
-        wayFlags.push(info.roundabout ? 1 : 0);
+        wayFlags.push((info.roundabout ? 1 : 0) | (info.ramp ? 4 : 0));
+        if (info.ramp) saveExit(rampExit, id, tags.get('junction:ref'));
 
         for (let i = 0; i < refs.length; i++) {
           wayRefs.push(refs[i]);
@@ -186,6 +200,7 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
         nodeLat[slot] = toFixed(lat);
         nodeLon[slot] = toFixed(lon);
         nodeSeen[slot] = 1;
+        if (tags.get('highway') === 'motorway_junction') saveExit(junctionExit, id, tags.get('ref'));
         if (blocksCars(tags)) {
           isJunction.set(slot, 1);
           barriers.push(slot);
@@ -342,6 +357,8 @@ export async function buildGraph(path: string, log = true): Promise<RoadGraph> {
     vertexOsmId,
     blocked: Uint32Array.from(barriers, slot => vertexOf[slot]),
     restrictions,
+    junctionExit,
+    rampExit,
     edgeFrom: edgeFrom.trim(),
     edgeTo: edgeTo.trim(),
     edgeLength: edgeLength.trim(),

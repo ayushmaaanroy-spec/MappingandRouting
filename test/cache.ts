@@ -68,6 +68,15 @@ try {
     check(`${file} cut short`, wrong, 0);
   }
 
+  const exits = map('50');
+  exits.nodes[1].tags = { highway: 'motorway_junction', ref: '75B-C' };
+  exits.ways[1].tags = { highway: 'motorway_link', 'junction:ref': '75B' };
+  await writeFile(pbf, encodeOsm(exits));
+  await graph();
+  const saved = await loadOrBuild(pbf, async () => { throw new Error('the saved file was not used'); }, false);
+  check('exit numbers', [[...saved.junctionExit], [...saved.rampExit]], [[[2, '75B-C']], [[12, '75B']]]);
+  await writeFile(pbf, encodeOsm(map('50')));
+
   // No process has an ID this high.
   await writeFile(join(dir, 'town.graph.999999999.tmp'), 'half a file');
   await writeFile(join(dir, `town.graph.${process.ppid}.tmp`), 'another program is still writing this');
